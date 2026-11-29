@@ -155,6 +155,8 @@ Wants=network-online.target
 
 [Service]
 WorkingDirectory=/root/tg-porchlight
+Environment=NODE_ENV=production
+Environment=NODE_OPTIONS=--max-old-space-size=96
 ExecStart=/usr/bin/node src/index.js
 Restart=always
 RestartSec=5
@@ -250,6 +252,12 @@ sudo systemctl restart porchlight
 sudo apt-get install -y build-essential python3
 rm -rf node_modules && npm install
 ```
+</details>
+
+<details>
+<summary><b>内存占用到底多少？怎么压？</b></summary>
+
+Node.js 版基线约 40~70 MB，属于 V8 引擎的固定开销。部署配置里已内置 `NODE_OPTIONS=--max-old-space-size=96`（systemd 与 docker-compose 都加了），作用是把堆上限锁住、防止长期运行时内存增长，实际空载稳定在 40MB 出头。若你是 128/256MB 小鸡、想要 ~10MB 的占用，可关注后续 Go 版（单二进制 + 纯 Go SQLite，连 npm 都不需要）。
 </details>
 
 <details>

@@ -4,6 +4,9 @@ services:
     container_name: tg-porchlight
     restart: unless-stopped
     env_file: .env
+    environment:
+      - NODE_ENV=production
+      - NODE_OPTIONS=--max-old-space-size=96
     volumes:
       - ./data:/app/data
     # 长轮询只需出站流量，无需映射任何端口
