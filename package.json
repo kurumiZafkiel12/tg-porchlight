@@ -4,7 +4,8 @@
   "description": "tg-porchlight —— 跑在 VPS 上的 Telegram 双向私聊机器人（客服）：门口为你留一盏灯，访客看得到你在，门由你控制。Node.js + SQLite，私聊直达管理模式，内置封禁、屏蔽词过滤、陌生人验证与统计",
   "main": "src/index.js",
   "scripts": {
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "setup": "node src/setup.js"
   },
   "engines": {
     "node": ">=18"

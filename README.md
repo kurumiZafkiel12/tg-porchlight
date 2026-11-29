@@ -78,13 +78,9 @@
 
 5. 📋 把这串 token 复制保存好（后面叫 `BOT_TOKEN`），**不要发给任何人**
 
-### 第 2 步 · 获取你自己的数字 ID（1 分钟）
+> 💡 顺带解释一个常见疑问：token 冒号前面那串数字是 **Bot 自己的 ID**，不是你的；而 `ADMIN_ID`（你本人的数字 ID）**不需要手动查**，第 4 步对话式配置会自动识别。
 
-1. Telegram 里搜索并打开 **@userinfobot**
-2. 随便发一条消息，它会回复你的信息，其中 **Id** 一栏是一串纯数字，比如 `123456789`
-3. 📋 记下这串数字（后面叫 `ADMIN_ID`）
-
-### 第 3 步 · VPS 上安装 Node.js（2 分钟）
+### 第 2 步 · VPS 上安装 Node.js（2 分钟）
 
 SSH 登录你的 VPS 后执行。**Node 必须 ≥ 18**（v20 也满足）。
 
@@ -110,7 +106,7 @@ sudo yum install -y nodejs
 node -v   # v20.x 或 v22.x 都可以，满足 ≥18 即可
 ```
 
-### 第 4 步 · 下载项目 + 安装依赖（2 分钟）
+### 第 3 步 · 下载项目 + 安装依赖（2 分钟）
 
 ```bash
 git clone https://github.com/kurumiZafkiel12/tg-porchlight.git
@@ -121,23 +117,32 @@ npm install
 > 💡 如果 `npm install` 报编译错误（多为 128/256MB 小鸡），先装编译工具再重试：
 > `sudo apt-get install -y build-essential python3`
 
-### 第 5 步 · 填写配置（1 分钟）
+### 第 4 步 · 对话式配置（2 分钟，推荐）
+
+不用手改任何文件，跟着提示走就行：
+
+```bash
+npm run setup
+```
+
+向导会做三件事：
+
+1. **粘贴 BOT_TOKEN** → 自动调 Telegram 验证有效性，直接显示机器人用户名（填错当场知道）
+2. **提示你给 Bot 发一条消息** → 自动从消息里读出你的数字 ID，不用找 @userinfobot
+3. **写入 `.env`** → 完成，顺带告诉你下一步命令
+
+> 💡 这个向导零依赖，`npm install` 之前也能跑。你的 ID 全程自动识别——token 里那段数字只是 Bot 自己的 ID，代替不了它。
+
+**方式 B · 手动编辑**（不习惯向导时）：
 
 ```bash
 cp .env.example .env
-nano .env    # 或 vi / vim
+nano .env    # 填 BOT_TOKEN 和 ADMIN_ID 两项，保存退出（Ctrl+O 回车，Ctrl+X）
 ```
 
-把两个必填项填上：
+手动方式下 ADMIN_ID 可以找 **@userinfobot** 查询。其余配置项都有默认值，[见下表](#-环境变量)。
 
-```ini
-BOT_TOKEN=7284531120:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-ADMIN_ID=123456789
-```
-
-保存退出（nano：`Ctrl+O` 回车 `Ctrl+X`）。其余配置项都有默认值，[见下表](#-环境变量)。
-
-### 第 6 步 · 试跑（1 分钟）
+### 第 5 步 · 试跑（1 分钟）
 
 ```bash
 node src/index.js
@@ -152,7 +157,7 @@ node src/index.js
 
 按 `Ctrl+C` 先停掉，接下来注册成系统服务让它常驻。
 
-### 第 7 步 · 注册系统服务（2 分钟，二选一）
+### 第 6 步 · 注册系统服务（2 分钟，二选一）
 
 **方式 A · systemd（推荐，裸机最轻）**
 
@@ -190,7 +195,7 @@ docker compose up -d --build
 docker logs -f tg-porchlight
 ```
 
-### 第 8 步 · 验收（1 分钟）
+### 第 7 步 · 验收（1 分钟）
 
 1. 用**另一个 Telegram 账号**（或让朋友）给你的 Bot 发 `/start`
 2. 点击「✅ 我是真人」按钮，再随便发一条消息
