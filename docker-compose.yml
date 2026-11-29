@@ -1,0 +1,9 @@
+services:
+  porchlight:
+    build: .
+    container_name: tg-porchlight
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+    # 长轮询只需出站流量，无需映射任何端口
