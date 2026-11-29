@@ -1,5 +1,7 @@
 'use strict';
 
+const { config } = require('./config');
+
 function escapeHtml(s) {
   return String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -24,4 +26,9 @@ function userLabelHtml(u) {
   return `${name || '匿名'}${uname} <code>${u.id}</code>`;
 }
 
-module.exports = { escapeHtml, fmtTs, displayName, userLabelHtml };
+/** 管理端判定：消息来自站长本人与 Bot 的私聊（供各模块共用） */
+function isAdmin(ctx) {
+  return ctx.chat?.id === config.ADMIN_ID && ctx.from?.id === config.ADMIN_ID;
+}
+
+module.exports = { escapeHtml, fmtTs, displayName, userLabelHtml, isAdmin };

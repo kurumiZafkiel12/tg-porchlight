@@ -1,80 +1,218 @@
 'use strict';
 
 /**
- * 陌生人验证：按钮二选一 + 蜜罐陷阱
+ * 陌生人验证：三种题型 + 蜜罐陷阱
  *
- * 正确按钮「我是真人」放行；蜜罐按钮长得像"捷径"，群控脚本乱点会中招。
- * 真人手滑点一次只是警告，累计 2 次自动拉黑（可 /unban 解封）。
+ *  - buttons 按钮陷阱：点「我是真人」放行；陷阱按钮抓脚本
+ *  - math    算术题：四选一，答错自动换题
+ *  - emoji   表情找图：从 6 个表情里点出指定的那个（视觉型）
+ *  - mix     混合：每题随机三选一（默认）
+ *
+ * 验证方式可在 ⚙️ 设置面板一键切换；VERIFY_MODE 环境变量指定初始值。
+ * 蜜罐按钮在每种题型里都存在：点击累计 2 次自动拉黑（真人手滑 1 次仅警告）。
+ * 答错/超时自动换题，不扣分。
  */
 
 const store = require('./db');
 const { config } = require('./config');
 const { userLabelHtml } = require('./util');
 
-// 蜜罐按钮的文案：刻意做成"省事入口"的样子，引诱脚本去点
-const TRAP_TEXTS = [
-  '⚡ 免验证直接进入',
-  '🎁 点击领取通道',
-  '🔓 一键跳过验证',
-];
+const TRAP_TEXTS = ['⚡ 免验证直接进入', '🎁 点击领取通道', '🔓 一键跳过验证'];
+const VERIFY_MODE_LABELS = { buttons: '按钮陷阱', math: '算术题', emoji: '表情找图', mix: '混合随机' };
 
-function buildVerifyKeyboard() {
-  const ok = { text: '✅ 我是真人，进入对话', callback_data: 'vf:ok' };
-  const trap = { text: TRAP_TEXTS[Math.floor(Math.random() * TRAP_TEXTS.length)], callback_data: 'vf:trap' };
-  const row = Math.random() < 0.5 ? [ok, trap] : [trap, ok];
-  return { inline_keyboard: [row] };
+const CHALLENGE_TTL = 5 * 60_000;
+const states = new Map(); // userId -> { kind, answer, expiresAt }
+
+const ri = (n) => Math.floor(Math.random() * n);
+function shuffle(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = ri(i + 1);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
 }
 
-const VERIFY_PROMPT =
-  '👋 你好，这里是站长的私人信箱。\n\n' +
-  '为了过滤广告机器人，请先点击下方按钮完成验证，' +
-  '通过后即可直接发送消息。';
+const NO_HTML = { link_preview_options: { is_disabled: true } };
 
-/**
- * 处理 vf:ok / vf:trap 回调。
- * deps.flushPending(api, userId)：验证通过后补发验证期间暂存的消息。
- */
+function getVerifyMode() {
+  return store.getSetting('verify_mode', config.VERIFY_MODE);
+}
+
+function trapButton() {
+  return { text: TRAP_TEXTS[ri(TRAP_TEXTS.length)], callback_data: 'vf:trap' };
+}
+
+/* ---------------- 三种题型 ---------------- */
+
+function buttonsChallenge() {
+  const ok = { text: '✅ 我是真人，进入对话', callback_data: 'vf:ok' };
+  const row = Math.random() < 0.5 ? [ok, trapButton()] : [trapButton(), ok];
+  return {
+    text: '👋 你好，这里是站长的私人信箱。\n\n为过滤广告机器人，请点击下面的按钮完成验证（小心陷阱按钮）。',
+    kb: [row],
+    state: { kind: 'buttons', answer: 'ok' },
+  };
+}
+
+function mathChallenge() {
+  const gen = [
+    () => { const a = 1 + ri(19), b = 1 + ri(19); return { q: `${a} + ${b}`, ans: a + b }; },
+    () => { const a = 5 + ri(15), b = 1 + ri(a - 1); return { q: `${a} − ${b}`, ans: a - b }; },
+    () => { const a = 2 + ri(8), b = 2 + ri(8); return { q: `${a} × ${b}`, ans: a * b }; },
+  ][ri(3)]();
+  const opts = new Set([gen.ans]);
+  for (let t = 0; opts.size < 4 && t < 50; t++) {
+    const delta = ri(11) - 5; // -5..5
+    const cand = delta === 0 ? gen.ans + 1 + ri(5) : gen.ans + delta;
+    if (cand > 0) opts.add(cand);
+  }
+  const arr = shuffle([...opts]);
+  const kb = [
+    arr.slice(0, 2).map((v) => ({ text: String(v), callback_data: `vf:m:${v}` })),
+    arr.slice(2, 4).map((v) => ({ text: String(v), callback_data: `vf:m:${v}` })),
+  ];
+  return {
+    text: `🧮 <b>算术验证</b>\n\n请计算并点击正确结果：\n<b>${gen.q} = ?</b>`,
+    kb,
+    state: { kind: 'math', answer: String(gen.ans) },
+  };
+}
+
+const EMOJI_POOL = ['🐶', '🐱', '🦊', '🐻', '🐼', '🐨', '🐯', '🦁', '🐮', '🐷', '🐸', '🐵', '🐰', '🐺', '🦝', '🐴', '🐔', '🐧'];
+function emojiChallenge() {
+  const chosen = shuffle([...EMOJI_POOL]).slice(0, 6);
+  const ti = ri(6);
+  const kb = [
+    chosen.slice(0, 3).map((e, i) => ({ text: e, callback_data: `vf:e:${i}` })),
+    chosen.slice(3, 6).map((e, i) => ({ text: e, callback_data: `vf:e:${i + 3}` })),
+  ];
+  return {
+    text: `👀 <b>看图找一找</b>\n\n下面有 6 个表情，点击其中的 <b>${chosen[ti]}</b>：`,
+    kb,
+    state: { kind: 'emoji', answer: ti },
+  };
+}
+
+/* ---------------- 出题 / 换题 ---------------- */
+
+function buildChallenge() {
+  const mode = getVerifyMode();
+  const kinds = ['buttons', 'math', 'emoji'];
+  const kind = mode === 'mix' ? kinds[ri(kinds.length)] : (kinds.includes(mode) ? mode : 'buttons');
+  const c = kind === 'math' ? mathChallenge() : kind === 'emoji' ? emojiChallenge() : buttonsChallenge();
+  c.kb.push([{ text: '🔄 换一题', callback_data: 'vf:skip' }, trapButton()]);
+  return {
+    text: c.text,
+    reply_markup: { inline_keyboard: c.kb },
+    state: { kind: c.state.kind, answer: c.state.answer, expiresAt: Date.now() + CHALLENGE_TTL },
+  };
+}
+
+function getPending(userId) {
+  const st = states.get(userId);
+  if (!st) return null;
+  if (Date.now() > st.expiresAt) {
+    states.delete(userId);
+    return null;
+  }
+  return st;
+}
+
+/** 给未验证的访客出一道新题 */
+async function sendChallenge(ctx, userId) {
+  const c = buildChallenge();
+  states.set(userId, c.state);
+  await ctx.reply(c.text, { parse_mode: 'HTML', reply_markup: c.reply_markup, ...NO_HTML });
+}
+
+/** 在原消息上换一道新题（不刷屏） */
+async function rechallenge(ctx, userId) {
+  const c = buildChallenge();
+  states.set(userId, c.state);
+  try {
+    await ctx.editMessageText(c.text, { parse_mode: 'HTML', reply_markup: c.reply_markup });
+  } catch { /* 消息可能无法编辑，忽略 */ }
+}
+
+/* ---------------- 回调处理 ---------------- */
+
+async function doPass(ctx, deps, userId) {
+  store.setVerified(userId);
+  states.delete(userId);
+  try { await ctx.editMessageText('✅ 验证通过，现在可以直接发消息了。'); } catch { /* 忽略 */ }
+  await ctx.answerCallbackQuery({ text: '验证通过' }).catch(() => {});
+  await deps.flushPending(ctx.api, userId);
+}
+
 async function handleVerifyCallback(ctx, deps) {
   const from = ctx.from;
   if (!from) return;
   store.upsertUser(from);
   const user = store.getUser(from.id);
+  const answer = (t) => ctx.answerCallbackQuery(t ? { text: t } : undefined).catch(() => {});
+
   if (user.banned) {
-    await ctx.answerCallbackQuery({ text: '你已被拉黑' });
+    await answer('你已被拉黑');
     return;
   }
 
-  if (ctx.callbackQuery.data === 'vf:ok') {
-    if (!user.verified) {
-      store.setVerified(from.id);
-      try {
-        await ctx.editMessageText('✅ 验证通过，现在可以直接发消息了。');
-      } catch { /* 消息可能已被编辑过，忽略 */ }
-      await ctx.answerCallbackQuery({ text: '验证通过' });
-      await deps.flushPending(ctx.api, from.id);
+  const data = ctx.callbackQuery.data;
+
+  // 蜜罐陷阱：所有题型通用
+  if (data === 'vf:trap') {
+    const strikes = store.addStrike(from.id);
+    if (strikes >= 2) {
+      store.banUser(from.id, '验证蜜罐陷阱');
+      try { await ctx.editMessageText('⛔ 验证失败：你被判定为机器人，已拉黑。'); } catch { /* 忽略 */ }
+      await answer('已拉黑');
+      await ctx.api.sendMessage(
+        config.ADMIN_ID,
+        `🚫 ${userLabelHtml(user)} 触发蜜罐陷阱 ${strikes} 次，已自动拉黑。\n解封：/unban <code>${from.id}</code>`,
+        { parse_mode: 'HTML' }
+      );
     } else {
-      await ctx.answerCallbackQuery({ text: '你已通过验证' });
+      await answer('⚠️ 这是陷阱按钮！再点一次就会被拉黑');
     }
     return;
   }
 
-  // ---- 蜜罐陷阱 ----
-  const strikes = store.addStrike(from.id);
-  if (strikes >= 2) {
-    store.banUser(from.id, '验证蜜罐陷阱');
-    try { await ctx.editMessageText('⛔ 验证失败：你被判定为机器人，已拉黑。'); } catch { /* 忽略 */ }
-    await ctx.answerCallbackQuery({ text: '已拉黑' });
-    await ctx.api.sendMessage(
-      config.ADMIN_ID,
-      `🚫 ${userLabelHtml(user)} 触发蜜罐陷阱 ${strikes} 次，已自动拉黑。\n解封：/unban <code>${from.id}</code>`,
-      { parse_mode: 'HTML' }
-    );
+  if (user.verified) {
+    await answer('你已通过验证');
+    return;
+  }
+
+  if (data === 'vf:ok') {
+    await doPass(ctx, deps, from.id);
+    return;
+  }
+
+  if (data === 'vf:skip') {
+    await answer('已换一题');
+    await rechallenge(ctx, from.id);
+    return;
+  }
+
+  const st = getPending(from.id);
+  if (!st) {
+    await answer('题目已过期，已换新题');
+    await rechallenge(ctx, from.id);
+    return;
+  }
+
+  const input = data.slice(5); // vf:m:12 → '12'；vf:e:3 → '3'
+  const ok = st.kind === 'math' ? input === st.answer : Number(input) === st.answer;
+  if (ok) {
+    await doPass(ctx, deps, from.id);
   } else {
-    await ctx.answerCallbackQuery({
-      text: '⚠️ 这是陷阱按钮！再点一次就会被拉黑',
-      show_alert: true,
-    });
+    await answer('❌ 答错了，自动换一题');
+    await rechallenge(ctx, from.id);
   }
 }
 
-module.exports = { buildVerifyKeyboard, VERIFY_PROMPT, handleVerifyCallback };
+module.exports = {
+  sendChallenge,
+  handleVerifyCallback,
+  getPending,
+  getVerifyMode,
+  VERIFY_MODE_LABELS,
+};

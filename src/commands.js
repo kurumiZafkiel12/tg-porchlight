@@ -6,15 +6,11 @@
 
 const store = require('./db');
 const { config } = require('./config');
-const { escapeHtml, fmtTs, userLabelHtml, displayName } = require('./util');
-const { buildVerifyKeyboard, VERIFY_PROMPT } = require('./verify');
+const { isAdmin, escapeHtml, fmtTs, userLabelHtml, displayName } = require('./util');
+const { sendChallenge } = require('./verify');
+const panel = require('./panel');
 
 const NO_HTML = { link_preview_options: { is_disabled: true } };
-
-/** 管理端判定：消息来自站长本人与 Bot 的私聊 */
-function isAdmin(ctx) {
-  return ctx.chat?.id === config.ADMIN_ID && ctx.from?.id === config.ADMIN_ID;
-}
 
 /** /ban /unban /r 等命令的目标解析：回复引用 > 数字 ID > @用户名 */
 async function resolveTarget(ctx, arg) {
@@ -36,6 +32,10 @@ function cmdHelp(ctx) {
   ctx.reply(
     [
       '<b>🕰️ porchlight · 站长命令</b>',
+      '',
+      '<b>面板</b>',
+      '/menu — 打开管理面板（底栏快捷键：📊 统计 / 📋 封禁 / 🗒️ 屏蔽词 / ⚙️ 设置）',
+      '/cancel — 退出面板输入模式',
       '',
       '<b>会话</b>',
       '/help — 本帮助',
@@ -62,34 +62,12 @@ function cmdHelp(ctx) {
       '',
       '<b>提示</b>：回复任意一条转发的用户消息即可回信；编辑已发出的消息会同步给对方。',
     ].join('\n'),
-    { parse_mode: 'HTML', ...NO_HTML }
+    { parse_mode: 'HTML', reply_markup: panel.adminReplyKeyboard(), ...NO_HTML }
   );
 }
 
 function cmdStats(ctx) {
-  const todayStart = new Date().setHours(0, 0, 0, 0);
-  const s = store.stats(todayStart);
-  const filter = store.filterOn() ? '开' : '关';
-  const autoban = store.autobanOn()
-    ? `开（${store.autobanWindowMin()} 分钟 ${store.autobanMax()} 次）`
-    : '关';
-  ctx.reply(
-    [
-      '📊 <b>统计面板</b>',
-      '',
-      `👥 用户总数：<b>${s.totalUsers}</b>（今日新增 ${s.newToday}）`,
-      `💬 今日消息：收 ${s.inToday} / 发 ${s.outToday}`,
-      `🔥 今日活跃用户：${s.activeToday}`,
-      '',
-      `⛔ 封禁中：${s.banned}`,
-      `⚠️ 触发过蜜罐但未封：${s.strikes}`,
-      `🗒️ 屏蔽词：${store.countWords()} 个（过滤：${filter}）`,
-      `🤖 自动封禁：${autoban}`,
-      '',
-      `🗄️ 内容留存：${config.MESSAGE_LOG ? (config.RETENTION_DAYS > 0 ? `${config.RETENTION_DAYS} 天` : '永久') : '关闭（仅元数据）'}`,
-    ].join('\n'),
-    { parse_mode: 'HTML', ...NO_HTML }
-  );
+  panel.sendStats(ctx).catch((e) => console.error('[cmdStats]', e.message));
 }
 
 async function cmdBan(ctx) {
@@ -229,16 +207,14 @@ function cmdAutoban(ctx) {
 }
 
 function cmdAutobanSet(ctx) {
-  const m = (ctx.match || '').trim().match(/^(\d+)\s*(m|h|分钟|小时)?\s+(\d+)$/i);
-  if (!m) {
+  const rule = panel.parseAutobanRule(ctx.match);
+  if (!rule) {
     ctx.reply('用法：/autoban_set 10m 3（10 分钟内命中 3 次自动封禁）。', NO_HTML);
     return;
   }
-  const minutes = Number(m[1]) * (/h|小时/i.test(m[2] || 'm') ? 60 : 1);
-  const max = Number(m[3]);
-  store.setSetting('autoban_window_min', minutes);
-  store.setSetting('autoban_max', max);
-  ctx.reply(`✅ 自动封禁规则已更新：${minutes} 分钟内命中 ${max} 次。`, NO_HTML);
+  store.setSetting('autoban_window_min', rule.minutes);
+  store.setSetting('autoban_max', rule.max);
+  ctx.reply(`✅ 自动封禁规则已更新：${rule.minutes} 分钟内命中 ${rule.max} 次。`, NO_HTML);
 }
 
 function cmdAutobanToggle(ctx, on) {
@@ -264,7 +240,7 @@ async function cmdUserStart(ctx) {
   const user = store.getUser(from.id);
   if (user.banned) return; // 封禁用户静默
   if (!user.verified) {
-    await ctx.reply(VERIFY_PROMPT, { reply_markup: buildVerifyKeyboard(), ...NO_HTML });
+    await sendChallenge(ctx, from.id);
     return;
   }
   ctx.reply(
@@ -335,6 +311,14 @@ function registerCommands(bot) {
   });
 
   // ---- 管理端（站长私聊） ----
+  bot.command('menu', (ctx) => {
+    if (!isAdmin(ctx)) return;
+    ctx.reply(
+      '🕰️ <b>管理面板</b>\n\n点底栏按钮进入各模块，各模块里还有二级按钮（解封、删词、开关切换等）：\n📊 统计 · 📋 封禁 · 🗒️ 屏蔽词 · ⚙️ 设置\n\n需要输入的操作会提示你直接发送内容，/cancel 可退出。',
+      { parse_mode: 'HTML', reply_markup: panel.adminReplyKeyboard(), ...NO_HTML }
+    );
+  });
+  bot.command('cancel', (ctx) => { if (isAdmin(ctx)) panel.clearInputMode(ctx); });
   bot.command('stats', (ctx) => { if (isAdmin(ctx)) cmdStats(ctx); });
   bot.command('ban', (ctx) => { if (isAdmin(ctx)) cmdBan(ctx); });
   bot.command('unban', (ctx) => { if (isAdmin(ctx)) cmdUnban(ctx); });
@@ -374,6 +358,7 @@ async function setupCommandMenus(api) {
     );
     await api.setMyCommands(
       [
+        { command: 'menu', description: '管理面板（按钮操作）' },
         { command: 'help', description: '站长命令列表' },
         { command: 'stats', description: '统计面板' },
         { command: 'banned', description: '封禁名单' },

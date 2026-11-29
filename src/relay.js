@@ -12,7 +12,8 @@
 const store = require('./db');
 const { config } = require('./config');
 const { escapeHtml, fmtTs, userLabelHtml, displayName } = require('./util');
-const { buildVerifyKeyboard, VERIFY_PROMPT } = require('./verify');
+const { sendChallenge, getPending } = require('./verify');
+const panel = require('./panel');
 
 /** 验证期间暂存的消息队列：userId -> [msg, ...] */
 const pending = new Map();
@@ -178,13 +179,13 @@ async function handleUserMessage(ctx) {
     }
   }
 
-  // 未验证：暂存 + 出验证题（补发时统一走 relayMessage 的屏蔽词检查，不提前落库避免重复计数）
+  // 未验证：暂存 + 出验证题（三种题型见 verify.js；补发时统一走 relayMessage 的屏蔽词检查）
   if (!user.verified) {
     const queue = pending.get(from.id) || [];
-    if (queue.length === 0) {
-      await ctx.reply(VERIFY_PROMPT, { reply_markup: buildVerifyKeyboard(), ...NO_HTML });
+    if (queue.length === 0 || !getPending(from.id)) {
+      await sendChallenge(ctx, from.id);
     } else if (queue.length < PENDING_LIMIT) {
-      await ctx.reply('请先点击上方「我是真人」按钮完成验证，你的消息会随后送达。', NO_HTML);
+      await ctx.reply('请先完成上方的验证题目，通过后你的消息会送达。', NO_HTML);
     }
     if (queue.length < PENDING_LIMIT) queue.push(msg);
     pending.set(from.id, queue);
@@ -227,12 +228,16 @@ async function handleUserEdit(ctx) {
 /** 入口：处理站长私聊里的普通消息（命令已在命令层处理） */
 async function handleAdminMessage(ctx) {
   const msg = ctx.msg;
-  if (!msg || msg.text?.startsWith('/')) return;
+  if (!msg) return;
+
+  // 按钮层：底栏面板文本 + 输入模式捕获（命中则消息到此为止）
+  if (panel.handleAdminText(ctx)) return;
+  if (msg.text?.startsWith('/')) return; // 未知命令不转发、不提示
 
   const replyTo = msg.reply_to_message;
   if (!replyTo) {
     await ctx.reply(
-      '回复任意一条用户消息即可回信给对方；\n或使用 /r <用户ID> <内容>、/help 查看全部命令。',
+      '回复任意一条用户消息即可回信给对方；\n也可用底栏 [📊 统计 / 📋 封禁 / 🗒️ 屏蔽词 / ⚙️ 设置] 打开面板，或 /help 查看全部命令。',
       NO_HTML
     );
     return;

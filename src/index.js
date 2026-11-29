@@ -14,14 +14,16 @@ const { Bot } = require('grammy');
 const store = require('./db');
 const relay = require('./relay');
 const verify = require('./verify');
+const panel = require('./panel');
 const { registerCommands, setupCommandMenus, isAdmin } = require('./commands');
 
 const bot = new Bot(config.BOT_TOKEN);
 
-/* ---------------- 回调查询（验证按钮 / 名片封禁按钮） ---------------- */
+/* ---------------- 回调查询（验证按钮 / 名片封禁按钮 / 管理面板） ---------------- */
 
-bot.callbackQuery(/^vf:(ok|trap)$/, (ctx) => verify.handleVerifyCallback(ctx, { flushPending: relay.flushPending }));
-registerCommands(bot); // 含 ban: 回调注册
+bot.callbackQuery(/^vf:/, (ctx) => verify.handleVerifyCallback(ctx, { flushPending: relay.flushPending }));
+panel.register(bot);                       // 管理面板回调（menu/stats/bans/bw/set/cancel）
+registerCommands(bot);                     // 含 ban: 回调注册
 
 /* ---------------- 编辑消息（编辑同步） ---------------- */
 

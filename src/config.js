@@ -20,6 +20,10 @@ const config = {
   MESSAGE_LOG: bool(process.env.MESSAGE_LOG, true),
   RETENTION_DAYS: num(process.env.RETENTION_DAYS, 90),
   ENABLE_CAS: bool(process.env.ENABLE_CAS, true),
+  // 陌生人验证方式：buttons 按钮陷阱 / math 算术 / emoji 表情找图 / mix 混合随机（默认）
+  VERIFY_MODE: (v => ['buttons', 'math', 'emoji', 'mix'].includes(v) ? v : 'mix')(
+    String(process.env.VERIFY_MODE || 'mix').trim().toLowerCase()
+  ),
 };
 
 function validate() {
