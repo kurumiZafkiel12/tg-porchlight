@@ -172,6 +172,7 @@ Wants=network-online.target
 WorkingDirectory=/root/tg-porchlight
 Environment=NODE_ENV=production
 Environment=NODE_OPTIONS=--max-old-space-size=96
+# ⚠️ node 路径以 which node 的输出为准（可能是 /usr/bin/node 或 /usr/local/bin/node）
 ExecStart=/usr/bin/node src/index.js
 Restart=always
 RestartSec=5
