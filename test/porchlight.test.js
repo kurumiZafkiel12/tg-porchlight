@@ -307,3 +307,96 @@ test('Features: rate limit, trusted exemption, away mode, card reply routing, an
   assert.equal(delMock.calls.deleted.length, 1);
   assert.deepEqual(delMock.calls.deleted[0], { chatId: 7001, msgId: visitorCopyId });
 });
+
+test('v1.5.0: probation review holds risky messages and supports allow/trust/ban', async () => {
+  const visitor = { id: 8001, first_name: 'Newbie', username: 'new8001' };
+  store.upsertUser(visitor);
+  store.setVerified(8001);
+  store.setCasChecked(8001, false);
+  store.setSetting('probation_on', '1');
+
+  assert.deepEqual(util.detectProbationRisks('hello normal message'), []);
+  assert.ok(util.detectProbationRisks('check https://example.com').includes('含外链/域名'));
+  assert.ok(util.detectProbationRisks('contact @someone123').includes('含 @提及'));
+  assert.ok(util.detectProbationRisks('call 13812345678').includes('含手机号'));
+
+  // Risky message from new verified visitor -> held for probation
+  const m1 = mockCtx({
+    chat: { id: 8001, type: 'private' },
+    from: visitor,
+    msg: { message_id: 1, chat: { id: 8001, type: 'private' }, from: visitor, text: '看下 https://example.com' },
+  });
+  await relay.handleUserMessage(m1.ctx);
+  assert.equal(m1.calls.copied.length, 0, 'risky message must be held during probation');
+  assert.equal(relay.probationHeld.size, 1);
+
+  const [token] = relay.probationHeld.keys();
+  const approveMock = mockCtx({
+    callbackQuery: { data: `prb:trust:${token}` },
+  });
+  await relay.handleProbationCallback(approveMock.ctx);
+  assert.equal(approveMock.calls.copied.length, 1, 'approved message must be relayed');
+  assert.equal(store.getUser(8001).trusted, 1, 'prb:trust must mark user trusted');
+  assert.equal(relay.probationHeld.size, 0);
+});
+
+test('v1.5.0: obfuscated blockword matching, keyword auto-reply, user notes, search, history, broadcast, backup', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+
+  // Obfuscated alnum blockword detection (u.s.d.t / u s d t)
+  store.addWord('usdt');
+  assert.equal(store.matchBlockword('出 u.s.d.t 私聊'), 'usdt');
+  assert.equal(store.matchBlockword('买 u s d t 找我'), 'usdt');
+
+  // Keyword auto-reply
+  const ar = store.addAutoReply('价格', '请留言说明需求，我会尽快报价。');
+  assert.ok(ar.id > 0);
+  assert.equal(store.matchAutoReply('请问价格是多少')?.reply, '请留言说明需求，我会尽快报价。');
+
+  // User note + search + history
+  store.upsertUser({ id: 8002, first_name: 'ClientA', username: 'clienta' });
+  store.setVerified(8002);
+  store.setCasChecked(8002, false);
+  const noteMock = mockCtx({ match: '8002 VIP老客户' });
+  await commands.cmdNote(noteMock.ctx);
+  assert.equal(store.getUser(8002).note, 'VIP老客户');
+
+  const found = store.searchUsers('VIP老客户');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].id, 8002);
+
+  // Auto-reply triggers on relay without blocking admin copy
+  const mAr = mockCtx({
+    chat: { id: 8002, type: 'private' },
+    from: { id: 8002, first_name: 'ClientA', username: 'clienta' },
+    msg: { message_id: 21, chat: { id: 8002, type: 'private' }, from: { id: 8002, first_name: 'ClientA', username: 'clienta' }, text: '请问价格？' },
+  });
+  await relay.handleUserMessage(mAr.ctx);
+  assert.equal(mAr.calls.copied.length, 1);
+  assert.ok(mAr.calls.sent.some((s) => s.chatId === 8002 && s.text.includes('尽快报价')));
+
+  const hist = store.getUserHistory(8002, 10);
+  assert.equal(hist.length, 1);
+  assert.equal(hist[0].text, '请问价格？');
+
+  // Broadcast flow (confirm -> send)
+  const bcAsk = mockCtx({ match: '系统维护公告' });
+  await commands.cmdBroadcast(bcAsk.ctx);
+  assert.equal(commands.pendingBroadcasts.size, 1);
+  const [bcToken] = commands.pendingBroadcasts.keys();
+  const bcGo = mockCtx({ callbackQuery: { data: `bc:go:${bcToken}` } });
+  await commands.handleBroadcastCallback(bcGo.ctx);
+  assert.ok(bcGo.calls.sent.length >= 1, 'broadcast should send to verified non-banned users');
+
+  // SQLite online hot backup
+  const tmpBackup = path.join(os.tmpdir(), `porchlight-test-backup-${Date.now()}.db`);
+  try {
+    await store.backupTo(tmpBackup);
+    assert.ok(fs.existsSync(tmpBackup));
+    assert.ok(fs.statSync(tmpBackup).size > 0);
+  } finally {
+    try { fs.unlinkSync(tmpBackup); } catch { /* ignore */ }
+  }
+});

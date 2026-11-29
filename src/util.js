@@ -19,11 +19,12 @@ function displayName(u) {
   return escapeHtml(u.first_name || u.username || String(u.id));
 }
 
-/** 用户在 HTML 消息里的标准标注：昵称 (@用户名) + ID */
+/** 用户在 HTML 消息里的标准标注：昵称 (@用户名) + ID + 可选备注 */
 function userLabelHtml(u) {
   const name = escapeHtml(u.first_name || '');
   const uname = u.username ? ` (@${escapeHtml(u.username)})` : '';
-  return `${name || '匿名'}${uname} <code>${u.id}</code>`;
+  const note = u.note ? ` [${escapeHtml(u.note)}]` : '';
+  return `${name || '匿名'}${uname} <code>${u.id}</code>${note}`;
 }
 
 /** 管理端判定：消息来自站长本人与 Bot 的私聊（供各模块共用） */
@@ -39,4 +40,33 @@ function formatPrefixedCaption(tag, caption, maxLen = 1024) {
   return `${full.slice(0, maxLen - 1)}…`;
 }
 
-module.exports = { escapeHtml, fmtTs, displayName, userLabelHtml, isAdmin, formatPrefixedCaption };
+/**
+ * 观察期高风险特征检测（参考 rose-panel-bot）：
+ * 检测外链（http/https/t.me/常见域名）、@用户名提及、手机号。
+ * 返回命中的风险类型数组，空数组表示无风险。
+ */
+function detectProbationRisks(text) {
+  if (!text) return [];
+  const s = String(text).normalize('NFKC');
+  const reasons = [];
+  if (/(?:https?:\/\/|t\.me\/|telegram\.me\/|\b[a-z0-9-]+\.(?:com|net|org|cn|cc|xyz|top|vip|bet|app|io|me)\b)/i.test(s)) {
+    reasons.push('含外链/域名');
+  }
+  if (/(?:^|[\s，。,.!！?？(（])@[a-zA-Z][a-zA-Z0-9_]{3,}/.test(s)) {
+    reasons.push('含 @提及');
+  }
+  if (/(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d{9}(?!\d)/.test(s)) {
+    reasons.push('含手机号');
+  }
+  return reasons;
+}
+
+module.exports = {
+  escapeHtml,
+  fmtTs,
+  displayName,
+  userLabelHtml,
+  isAdmin,
+  formatPrefixedCaption,
+  detectProbationRisks,
+};

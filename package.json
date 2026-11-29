@@ -1,7 +1,7 @@
 {
   "name": "tg-porchlight",
-  "version": "1.4.0",
-  "description": "tg-porchlight —— 跑在 VPS 上的 Telegram 双向私聊机器人（客服）：门口为你留一盏灯，访客看得到你在，门由你控制。Node.js + SQLite，私聊直达管理模式，内置封禁、屏蔽词过滤、防刷屏限流、信任白名单、离开自动回复、陌生人验证与统计",
+  "version": "1.5.0",
+  "description": "tg-porchlight —— 跑在 VPS 上的 Telegram 双向私聊机器人（客服）：门口为你留一盏灯，访客看得到你在，门由你控制。Node.js + SQLite，私聊直达管理模式，内置封禁、屏蔽词过滤、观察期审核、防刷屏限流、信任白名单、关键词自动回复、用户备注、一键热备份与安全广播",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",

@@ -6,12 +6,20 @@
  *  - 访客消息 → copyMessage 到站长账号（保留原始媒体，不带转发头）
  *  - 站长「回复」任意一条转发的消息或访客名片 → 回传给对应访客
  *  - 双方编辑文字/说明 → 对侧副本同步修改（按 user_id + user_msg_id 精确定位）
- *  - 内置 CAS 持久拦截、防刷屏限流、信任白名单豁免、离开自动回复
+ *  - 内置 CAS 持久拦截、防刷屏限流、观察期审核、关键词自动回复、信任白名单豁免、离开自动回复
  */
 
+const crypto = require('node:crypto');
 const store = require('./db');
 const { config } = require('./config');
-const { escapeHtml, fmtTs, userLabelHtml, displayName, formatPrefixedCaption } = require('./util');
+const {
+  escapeHtml,
+  fmtTs,
+  userLabelHtml,
+  displayName,
+  formatPrefixedCaption,
+  detectProbationRisks,
+} = require('./util');
 const { sendChallenge, getPending } = require('./verify');
 const panel = require('./panel');
 
@@ -19,6 +27,10 @@ const panel = require('./panel');
 const pending = new Map();
 const PENDING_LIMIT = 10;
 const PENDING_TTL_MS = 30 * 60_000;
+
+/** 观察期暂存待审消息：token -> { userId, msg, profileChanged, createdAt } */
+const probationHeld = new Map();
+const PROBATION_TTL_MS = 24 * 3600_000;
 
 /** 访客滑动窗口限流记录：userId -> number[] (timestamps) */
 const rateBuckets = new Map();
@@ -58,17 +70,21 @@ function visitorCard(user, kind) {
       `<b>${title}</b>\n` +
       `👤 ${userLabelHtml(user)}\n` +
       `${extra}\n` +
+      (user.note ? `📝 备注：${escapeHtml(user.note)}\n` : '') +
       (user.banned ? '⛔ 该用户当前处于封禁状态\n' : '') +
       '（消息会紧随本卡片之后到达，回复消息或本卡片均可回信）',
     options: { parse_mode: 'HTML', reply_markup: { inline_keyboard: buttons }, ...NO_HTML },
   };
 }
 
-/** 清理超时的未验证暂存队列与限流桶 */
+/** 清理超时的未验证暂存队列、观察期待审队列与限流桶 */
 function prunePending() {
   const now = Date.now();
   for (const [uid, entry] of pending.entries()) {
     if (now - entry.updatedAt > PENDING_TTL_MS) pending.delete(uid);
+  }
+  for (const [token, item] of probationHeld.entries()) {
+    if (now - item.createdAt > PROBATION_TTL_MS) probationHeld.delete(token);
   }
   const winMs = Math.max(1, config.RATE_LIMIT_WINDOW_SEC) * 1000;
   for (const [uid, tsList] of rateBuckets.entries()) {
@@ -84,9 +100,11 @@ function prunePending() {
 
 function clearPending(userId) {
   pending.delete(userId);
+  for (const [token, item] of probationHeld.entries()) {
+    if (item.userId === userId) probationHeld.delete(token);
+  }
 }
 
-/** 滑动窗口防刷屏检查：超限返回 true */
 function isRateLimited(userId) {
   if (!store.rateLimitOn() || config.RATE_LIMIT_MAX <= 0 || config.RATE_LIMIT_WINDOW_SEC <= 0) {
     return false;
@@ -105,7 +123,6 @@ function isRateLimited(userId) {
 
 /* ---------------- 访客侧 ---------------- */
 
-/** 查 CAS 全球广告号黑名单；网络异常时放行（fail-open） */
 async function casCheck(userId) {
   try {
     const res = await fetch(`https://api.cas.chat/check?user_id=${userId}`, { signal: AbortSignal.timeout(8000) });
@@ -116,10 +133,6 @@ async function casCheck(userId) {
   }
 }
 
-/**
- * 统一 CAS 检查（首次联网查询，后续持久化命中持续拦截，不再漏放第二条消息）。
- * 被拦截返回 false，允许继续返回 true。
- */
 async function ensureCasClear(api, user) {
   if (!config.ENABLE_CAS || user.trusted) return true;
   let bad = !!user.cas_bad;
@@ -139,7 +152,6 @@ async function ensureCasClear(api, user) {
   return false;
 }
 
-/** 验证通过后，把暂存的消息按原顺序补发给站长（补发同样过屏蔽词检查） */
 async function flushPending(api, userId) {
   const entry = pending.get(userId);
   pending.delete(userId);
@@ -155,10 +167,109 @@ async function flushPending(api, userId) {
   }
 }
 
-/** 把一条访客消息转发给站长（含名片、屏蔽词检查、离开回复、落库）；被拦截返回 false */
-async function relayMessage(api, msg, profileChanged) {
+/** 观察期暂存审核（参考 rose-panel-bot） */
+async function holdForProbation(api, user, msg, profileChanged, risks) {
+  const token = crypto.randomBytes(6).toString('hex');
+  probationHeld.set(token, { userId: user.id, msg, profileChanged, createdAt: Date.now() });
+  const rawPreview = msg.text || msg.caption || contentOf(msg).text || '[媒体消息]';
+  const preview = rawPreview.length > 300 ? `${rawPreview.slice(0, 299)}…` : rawPreview;
+  await api.sendMessage(
+    config.ADMIN_ID,
+    `🔍 <b>观察期审核</b>（新访客前 ${config.PROBATION_COUNT} 条含风险特征）\n\n` +
+      `👤 ${userLabelHtml(user)}\n` +
+      `⚠️ 命中特征：${escapeHtml(risks.join('、'))}\n` +
+      `💬 内容预览：\n<blockquote>${escapeHtml(preview)}</blockquote>`,
+    {
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [[
+          { text: '✅ 放行', callback_data: `prb:allow:${token}` },
+          { text: '⭐ 放行并信任', callback_data: `prb:trust:${token}` },
+          { text: '🚫 封禁', callback_data: `prb:ban:${token}` },
+        ]],
+      },
+      ...NO_HTML,
+    }
+  );
+  await api.sendMessage(
+    user.id,
+    '🔎 你的消息包含链接或联系方式，已进入站长审核队列，通过后会立即送达。',
+    NO_HTML
+  ).catch(() => {});
+}
+
+/** 处理站长点击观察期审核按钮（prb:allow / prb:trust / prb:ban） */
+async function handleProbationCallback(ctx) {
+  const ack = (t) => ctx.answerCallbackQuery(t ? { text: t } : undefined).catch(() => {});
+  if (ctx.chat?.id !== config.ADMIN_ID || ctx.from?.id !== config.ADMIN_ID) {
+    await ack('仅站长可操作');
+    return;
+  }
+  const [, action, token] = ctx.callbackQuery.data.split(':');
+  const item = probationHeld.get(token);
+  if (!item) {
+    await ack('该待审记录已处理或已过期');
+    return;
+  }
+  probationHeld.delete(token);
+  const user = store.getUser(item.userId);
+  if (!user) {
+    await ack('用户不存在');
+    return;
+  }
+
+  try {
+    if (action === 'allow' || action === 'trust') {
+      if (action === 'trust') store.setTrusted(user.id, true);
+      await relayMessage(ctx.api, item.msg, item.profileChanged, { skipProbation: true });
+      const label = action === 'trust' ? '⭐ 已放行并加入信任白名单' : '✅ 已放行并转发';
+      await ctx.editMessageText(`${label}：${userLabelHtml(store.getUser(user.id))}`, { parse_mode: 'HTML', ...NO_HTML }).catch(() => {});
+      await ack(label);
+    } else if (action === 'ban') {
+      store.banUser(user.id, '观察期审核拦截');
+      clearPending(user.id);
+      await ctx.editMessageText(
+        `🚫 已拦截并封禁 ${userLabelHtml(user)}\n解封：/unban <code>${user.id}</code>`,
+        { parse_mode: 'HTML', ...NO_HTML }
+      ).catch(() => {});
+      await ack('🚫 已拦截并封禁');
+    } else {
+      await ack();
+    }
+  } catch (e) {
+    console.error('[probation callback]', e.message);
+    await ack('处理失败，请重试');
+  }
+}
+
+/** 把一条访客消息转发给站长（含名片、屏蔽词、观察期、自动回复、离开回复、落库）；被拦截/暂存返回 false */
+async function relayMessage(api, msg, profileChanged, opts = {}) {
   const from = msg.from;
   const user = store.getUser(from.id);
+
+  // 屏蔽词检查放在转发前（信任白名单豁免）
+  if (store.filterOn() && !user.trusted) {
+    const hit = store.matchBlockword(msg.text || msg.caption || '');
+    if (hit) {
+      await handleBlockHit(api, user, hit);
+      return false;
+    }
+  }
+
+  // 观察期审核：过验证后前 PROBATION_COUNT 条若含外链/@/手机号，暂存交站长审核（信任白名单豁免）
+  if (
+    !opts.skipProbation &&
+    !user.trusted &&
+    store.probationOn() &&
+    config.PROBATION_COUNT > 0 &&
+    (user.passed_count || 0) < config.PROBATION_COUNT
+  ) {
+    const risks = detectProbationRisks(msg.text || msg.caption || '');
+    if (risks.length > 0) {
+      await holdForProbation(api, user, msg, profileChanged, risks);
+      return false;
+    }
+  }
 
   // 名片：首次来访发新访客卡片，之后资料有变化才发更新卡片；记录 admin_msg_id 支持回复名片直达
   if (!user.announced) {
@@ -178,16 +289,7 @@ async function relayMessage(api, msg, profileChanged) {
     });
   }
 
-  // 屏蔽词检查放在转发前的唯一入口（信任白名单豁免）
-  if (store.filterOn() && !user.trusted) {
-    const hit = store.matchBlockword(msg.text || msg.caption || '');
-    if (hit) {
-      await handleBlockHit(api, user, hit);
-      return false;
-    }
-  }
-
-  // 每条转发的消息自带署名 + 操作按钮；媒体说明安全截断至 1024 字符
+  // 转发到站长私聊
   const tag = panel.senderTag(user);
   const copyOpts = { reply_markup: panel.msgActionKb(user) };
   if (msg.caption) copyOpts.caption = formatPrefixedCaption(tag, msg.caption);
@@ -202,9 +304,14 @@ async function relayMessage(api, msg, profileChanged) {
     userMsgId: msg.message_id,
     adminMsgId: sent.message_id,
   });
+  store.incPassedCount(from.id);
 
-  // 离开自动回复：每访客每小时最多触发一次，不影响消息正常送达站长
-  if (store.awayOn() && Date.now() - (user.last_away_notice || 0) > 3600_000) {
+  // 关键词自动回复（命中则自动回访客，不影响站长收到原消息）
+  const matchedAr = store.matchAutoReply(msg.text || msg.caption || '');
+  if (matchedAr) {
+    await api.sendMessage(from.id, matchedAr.reply, NO_HTML).catch(() => {});
+  } else if (store.awayOn() && Date.now() - (user.last_away_notice || 0) > 3600_000) {
+    // 未命中特定关键词且开启离开模式时，每小时最多触发一次离开自动回复
     store.markAwayNotice(from.id);
     await api.sendMessage(from.id, store.awayMessage(), NO_HTML).catch(() => {});
   }
@@ -212,7 +319,6 @@ async function relayMessage(api, msg, profileChanged) {
   return true;
 }
 
-/** 命中屏蔽词：拦截 + 通知站长 + 触发自动封禁判定 */
 async function handleBlockHit(api, user, word) {
   store.addHit(user.id, word);
   const win = store.autobanWindowMin();
@@ -236,26 +342,20 @@ async function handleBlockHit(api, user, word) {
   }
 }
 
-/** 入口：处理非管理端私聊里的消息 */
 async function handleUserMessage(ctx) {
   if (ctx.chat?.type !== 'private') return;
   const msg = ctx.msg;
   const from = ctx.from;
   if (!msg || !from || from.is_bot) return;
 
-  // 访客侧未知命令不转发、不回复（/start /help 已在命令层处理）
   if (msg.text?.startsWith('/')) return;
 
   const { changed } = store.upsertUser(from);
   const user = store.getUser(from.id);
 
-  // 已封禁：静默丢弃
   if (user.banned) return;
-
-  // CAS 黑名单持久拦截
   if (!(await ensureCasClear(ctx.api, user))) return;
 
-  // 未验证：暂存 + 出验证题
   if (!user.verified) {
     const entry = pending.get(from.id) || { msgs: [], updatedAt: Date.now() };
     if (entry.msgs.length === 0 || !getPending(from.id)) {
@@ -269,7 +369,6 @@ async function handleUserMessage(ctx) {
     return;
   }
 
-  // 防刷屏限流（信任白名单豁免）
   if (!user.trusted && isRateLimited(from.id)) {
     const now = Date.now();
     if (now - (rateNoticeAt.get(from.id) || 0) > config.RATE_LIMIT_WINDOW_SEC * 1000) {
@@ -282,7 +381,6 @@ async function handleUserMessage(ctx) {
   await relayMessage(ctx.api, msg, changed);
 }
 
-/** 访客编辑了已转发的消息 → 按 user_id + user_msg_id 精确定位并同步修改站长侧副本 */
 async function handleUserEdit(ctx) {
   if (ctx.chat?.type !== 'private') return;
   const em = ctx.msg;
@@ -294,7 +392,6 @@ async function handleUserEdit(ctx) {
   const user = store.getUser(row.user_id);
   if (!user || user.banned) return;
 
-  // 防编辑偷改（信任白名单豁免）
   if (store.filterOn() && !user.trusted) {
     const hit = store.matchBlockword(em.text || em.caption || '');
     if (hit) {
@@ -328,7 +425,6 @@ async function handleAdminMessage(ctx) {
   const msg = ctx.msg;
   if (!msg) return;
 
-  // 按钮层：底栏面板文本 + 输入模式捕获
   if (panel.handleAdminText(ctx)) return;
   if (msg.text?.startsWith('/')) return;
 
@@ -397,6 +493,7 @@ async function handleAdminEdit(ctx) {
 
 module.exports = {
   pending,
+  probationHeld,
   rateBuckets,
   prunePending,
   clearPending,
@@ -404,6 +501,7 @@ module.exports = {
   ensureCasClear,
   flushPending,
   relayMessage,
+  handleProbationCallback,
   handleUserMessage,
   handleUserEdit,
   handleAdminMessage,
