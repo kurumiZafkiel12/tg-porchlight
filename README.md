@@ -248,6 +248,8 @@ docker logs -f tg-porchlight
 
 ## 🔧 日常运维
 
+> ⚠️ **多服务共存注意**：重启/停止本 Bot **只用** `systemctl restart porchlight` / `systemctl stop porchlight`（systemd 只管理它自己的进程，绝不影响同机其它程序）。**不要用 `pkill -f`、`killall node` 之类按名字泛匹配的命令**——同一台 VPS 上若还跑着其它程序（比如别的机器人），会把它们一起误杀。确需手动清理残留进程，用路径限定的精确匹配：`pgrep -f "tg-porchlight" | xargs kill`。
+
 ```bash
 # 看实时日志
 journalctl -u porchlight -f
