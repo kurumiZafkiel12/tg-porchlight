@@ -70,10 +70,10 @@
 3. 按提示：
    - 输入 Bot 的**显示名称**（随便起，比如 `My Porchlight`）
    - 输入 Bot 的**用户名**（必须以 `bot` 结尾，比如 `my_porchlight_bot`）
-4. BotFather 会回复一段信息，里面的 **token 长这样**：
+4. BotFather 会回复一段信息，里面的 **token 长这样**（`数字:字母数字混排` 的一长串）：
 
    ```
-   7284531120:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+   1234567890:这里粘贴BotFather发给你的完整token
    ```
 
 5. 📋 把这串 token 复制保存好（后面叫 `BOT_TOKEN`），**不要发给任何人**
