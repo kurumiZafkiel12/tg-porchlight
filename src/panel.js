@@ -48,13 +48,45 @@ function chunk(arr, n) {
   return out;
 }
 
-/** 编辑回调所在的面板消息；内容无变化时安静提示 */
-async function safeEdit(ctx, text, kb) {
+/** 面板消息「单例」：底栏刷新总是复用最近一条面板消息，避免面板刷屏 */
+const panelMsgIds = new Map(); // adminId -> 最近一条面板消息的 message_id
+
+/** 在回调所在的消息上原地渲染；返回 false 表示消息不可编辑（太旧/被删） */
+async function editPanel(ctx, text, kb) {
   try {
     await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: kb, ...NO_HTML });
-  } catch {
-    await ctx.answerCallbackQuery({ text: '内容无变化' }).catch(() => {});
+    const mid = ctx.callbackQuery?.message?.message_id;
+    if (mid) panelMsgIds.set(ctx.from.id, mid);
+    return true;
+  } catch (e) {
+    if (String(e.message).includes('message is not modified')) return true; // 内容没变，视为成功
+    return false;
   }
+}
+
+/** 复用最近一条面板消息渲染；不可用时新发一条并接管它 */
+async function showPanel(ctx, text, kb) {
+  const adminId = ctx.from.id;
+  const old = panelMsgIds.get(adminId);
+  if (old) {
+    try {
+      await ctx.api.editMessageText(ctx.chat.id, old, text, { parse_mode: 'HTML', reply_markup: kb, ...NO_HTML });
+      return;
+    } catch { /* 旧面板消息不可编辑，改为新发 */ }
+  }
+  const sent = await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb, ...NO_HTML });
+  panelMsgIds.set(adminId, sent.message_id);
+}
+
+/** 面板渲染统一入口：回调优先原地编辑，底栏复用最近面板 */
+async function renderPanel(ctx, text, kb) {
+  if (ctx.callbackQuery) {
+    if (await editPanel(ctx, text, kb)) return;
+    await showPanel(ctx, text, kb);
+    await ctx.answerCallbackQuery({ text: '已重新打开面板' }).catch(() => {});
+    return;
+  }
+  await showPanel(ctx, text, kb);
 }
 
 /** 解析自动封禁规则：「10m 3」「1h 5」→ { minutes, max } */
@@ -219,11 +251,7 @@ function buildStatsText() {
 }
 
 async function sendStats(ctx) {
-  await ctx.reply(buildStatsText(), {
-    parse_mode: 'HTML',
-    reply_markup: { inline_keyboard: [footerKb('stats:refresh')] },
-    ...NO_HTML,
-  });
+  await showPanel(ctx, buildStatsText(), { inline_keyboard: [footerKb('stats:refresh')] });
 }
 
 /* ---------------- 📋 封禁面板 ---------------- */
@@ -248,7 +276,7 @@ function bansKb() {
 }
 
 async function sendBans(ctx) {
-  await ctx.reply(buildBansText(), { parse_mode: 'HTML', reply_markup: bansKb(), ...NO_HTML });
+  await showPanel(ctx, buildBansText(), bansKb());
 }
 
 /* ---------------- 🗒️ 屏蔽词面板 ---------------- */
@@ -275,7 +303,7 @@ function wordsKb() {
 }
 
 async function sendWords(ctx) {
-  await ctx.reply(buildWordsText(), { parse_mode: 'HTML', reply_markup: wordsKb(), ...NO_HTML });
+  await showPanel(ctx, buildWordsText(), wordsKb());
 }
 
 /* ---------------- ⚙️ 设置面板 ---------------- */
@@ -307,7 +335,7 @@ function settingsKb() {
 }
 
 async function sendSettings(ctx) {
-  await ctx.reply(buildSettingsText(), { parse_mode: 'HTML', reply_markup: settingsKb(), ...NO_HTML });
+  await showPanel(ctx, buildSettingsText(), settingsKb());
 }
 
 /* ---------------- 底栏文本分发 + 输入模式 ---------------- */
@@ -383,19 +411,19 @@ async function handlePanelCallback(ctx) {
   try {
     switch (data) {
       case 'menu:main':
-        await safeEdit(ctx, '🕰️ <b>管理面板</b>\n选择一个模块（也可以用底栏快捷键）：', mainPanelKb());
+        await renderPanel(ctx, '🕰️ <b>管理面板</b>\n选择一个模块（也可以用底栏快捷键）：', mainPanelKb());
         await ack();
         break;
 
       case 'stats:show':
       case 'stats:refresh':
-        await safeEdit(ctx, buildStatsText(), { inline_keyboard: [footerKb('stats:refresh')] });
+        await renderPanel(ctx, buildStatsText(), { inline_keyboard: [footerKb('stats:refresh')] });
         await ack();
         break;
 
       case 'bans:show':
       case 'bans:refresh':
-        await safeEdit(ctx, buildBansText(), bansKb());
+        await renderPanel(ctx, buildBansText(), bansKb());
         await ack();
         break;
 
@@ -408,13 +436,13 @@ async function handlePanelCallback(ctx) {
         } else {
           await ack('该用户不在封禁名单里');
         }
-        await safeEdit(ctx, buildBansText(), bansKb());
+        await renderPanel(ctx, buildBansText(), bansKb());
         break;
       }
 
       case 'bw:show':
       case 'bw:refresh':
-        await safeEdit(ctx, buildWordsText(), wordsKb());
+        await renderPanel(ctx, buildWordsText(), wordsKb());
         await ack();
         break;
 
@@ -426,7 +454,7 @@ async function handlePanelCallback(ctx) {
         } else {
           await ack('删除失败（列表可能已变化）');
         }
-        await safeEdit(ctx, buildWordsText(), wordsKb());
+        await renderPanel(ctx, buildWordsText(), wordsKb());
         break;
       }
 
@@ -439,13 +467,13 @@ async function handlePanelCallback(ctx) {
       case 'bw:seed': {
         const added = store.seedDefaultWords(true);
         await ack(added > 0 ? `📥 已补全 ${added} 个内置预设词` : '预设词已齐全，没有需要补的');
-        await safeEdit(ctx, buildWordsText(), wordsKb());
+        await renderPanel(ctx, buildWordsText(), wordsKb());
         break;
       }
 
       case 'set:show':
       case 'set:refresh':
-        await safeEdit(ctx, buildSettingsText(), settingsKb());
+        await renderPanel(ctx, buildSettingsText(), settingsKb());
         await ack();
         break;
 
@@ -454,7 +482,7 @@ async function handlePanelCallback(ctx) {
         const next = order[(order.indexOf(getVerifyMode()) + 1) % order.length];
         store.setSetting('verify_mode', next);
         await ack(`🧩 验证方式：${VERIFY_MODE_LABELS[next]}`);
-        await safeEdit(ctx, buildSettingsText(), settingsKb());
+        await renderPanel(ctx, buildSettingsText(), settingsKb());
         break;
       }
 
@@ -462,7 +490,7 @@ async function handlePanelCallback(ctx) {
         const on = !store.filterOn();
         store.setSetting('filter_on', on ? '1' : '0');
         await ack(on ? '🚧 屏蔽词过滤已开启' : '🚧 屏蔽词过滤已关闭');
-        await safeEdit(ctx, buildSettingsText(), settingsKb());
+        await renderPanel(ctx, buildSettingsText(), settingsKb());
         break;
       }
 
@@ -470,7 +498,7 @@ async function handlePanelCallback(ctx) {
         const on = !store.autobanOn();
         store.setSetting('autoban_on', on ? '1' : '0');
         await ack(on ? '🤖 自动封禁已开启' : '🤖 自动封禁已关闭');
-        await safeEdit(ctx, buildSettingsText(), settingsKb());
+        await renderPanel(ctx, buildSettingsText(), settingsKb());
         break;
       }
 
@@ -486,14 +514,14 @@ async function handlePanelCallback(ctx) {
         break;
 
       case 'help:cmds':
-        await safeEdit(ctx, FULL_CMDS_TEXT, {
+        await renderPanel(ctx, FULL_CMDS_TEXT, {
           inline_keyboard: [[{ text: '◀️ 返回', callback_data: 'help:back' }]],
         });
         await ack();
         break;
 
       case 'help:back':
-        await safeEdit(ctx, HELP_TEXT, buildHelpKb());
+        await renderPanel(ctx, HELP_TEXT, buildHelpKb());
         await ack();
         break;
 
