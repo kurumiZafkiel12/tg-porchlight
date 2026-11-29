@@ -13,7 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { config } = require('./config');
-const { DEFAULT_BLOCKWORDS } = require('./default-words');
+const { DEFAULT_BLOCKWORDS, DEFAULT_WORDS_VERSION } = require('./default-words');
 
 if (config.DB_PATH !== ':memory:') {
   fs.mkdirSync(path.dirname(config.DB_PATH), { recursive: true });
@@ -411,9 +411,12 @@ function seedDefaultWords(force = false) {
   const wordCount = () => db.prepare('SELECT COUNT(*) AS c FROM blockwords').get().c;
   if (!force) {
     if (!config.DEFAULT_WORDS) return 0;
-    if (getSetting('words_seeded', '0') === '1') return 0;
-    if (wordCount() > 0) {
+    const seededVer = getSetting('words_seed_version', '0');
+    if (seededVer === DEFAULT_WORDS_VERSION) return 0;
+    // 首次从未播种过且用户已有自定义词表时尊重用户（仅标记）；若曾播种过旧版预设词，则增量补齐新版词
+    if (getSetting('words_seeded', '0') === '0' && wordCount() > 0) {
       setSetting('words_seeded', '1');
+      setSetting('words_seed_version', DEFAULT_WORDS_VERSION);
       return 0;
     }
   }
@@ -422,6 +425,7 @@ function seedDefaultWords(force = false) {
   db.transaction((words) => { for (const w of words) ins.run(normalizeText(w)); })(DEFAULT_BLOCKWORDS);
   const added = wordCount() - before;
   setSetting('words_seeded', '1');
+  setSetting('words_seed_version', DEFAULT_WORDS_VERSION);
   wordsCache = null;
   return added;
 }

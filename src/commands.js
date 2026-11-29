@@ -34,11 +34,7 @@ async function resolveTarget(ctx, arg) {
 /* ---------------- 管理端命令 ---------------- */
 
 function cmdHelp(ctx) {
-  ctx.reply(panel.HELP_TEXT, {
-    parse_mode: 'HTML',
-    reply_markup: panel.buildHelpKb(),
-    ...NO_HTML,
-  });
+  panel.sendHelp(ctx).catch((e) => console.error('[cmdHelp]', e.message));
 }
 
 function cmdStats(ctx) {
@@ -523,12 +519,9 @@ function registerCommands(bot) {
   // ---- 管理端（站长私聊） ----
   bot.command('menu', (ctx) => {
     if (!isAdmin(ctx)) return;
-    ctx.reply(
-      '🕰️ <b>管理面板</b>\n\n点底栏按钮进入各模块，各模块里还有分页与二级按钮：\n📊 统计 · 📋 封禁 · 🗒️ 屏蔽词 · ⚙️ 设置\n\n需要输入的操作会提示你直接发送内容，/cancel 可退出。',
-      { parse_mode: 'HTML', reply_markup: panel.adminReplyKeyboard(), ...NO_HTML }
-    );
+    panel.sendMenu(ctx).catch((e) => console.error('[cmdMenu]', e.message));
   });
-  bot.command('cancel', (ctx) => { if (isAdmin(ctx)) panel.clearInputMode(ctx); });
+  bot.command('cancel', (ctx) => { if (isAdmin(ctx)) panel.clearInputMode(ctx).catch(() => {}); });
   bot.command('stats', (ctx) => { if (isAdmin(ctx)) cmdStats(ctx); });
   bot.command('ban', (ctx) => { if (isAdmin(ctx)) cmdBan(ctx); });
   bot.command('unban', (ctx) => { if (isAdmin(ctx)) cmdUnban(ctx); });

@@ -400,3 +400,37 @@ test('v1.5.0: obfuscated blockword matching, keyword auto-reply, user notes, sea
     try { fs.unlinkSync(tmpBackup); } catch { /* ignore */ }
   }
 });
+
+test('v1.5.1: expanded preset blockwords (>=250) and bottom-resend panel deletes trigger + old panel without touching visitor messages', async () => {
+  const { DEFAULT_BLOCKWORDS } = require('../src/default-words');
+  assert.ok(DEFAULT_BLOCKWORDS.length >= 250, `expected >= 250 preset words, got ${DEFAULT_BLOCKWORDS.length}`);
+
+  // 1st bottom button tap: 📊 统计 -> deletes trigger msg 7701, replies new panel
+  const tap1 = mockCtx({
+    msg: { message_id: 7701, chat: { id: 999999, type: 'private' }, from: { id: 999999 }, text: '📊 统计' },
+  });
+  await panel.sendStats(tap1.ctx);
+  assert.ok(tap1.calls.deleted.some((d) => d.chatId === 999999 && d.msgId === 7701), 'trigger msg must be deleted');
+  assert.equal(tap1.calls.replies.length, 1);
+  const firstPanelId = tap1.calls.replies[0].message_id;
+
+  // 2nd bottom button tap: 📋 封禁 -> deletes trigger msg 7702 AND deletes old panel firstPanelId, replies fresh panel at bottom
+  const tap2 = mockCtx({
+    msg: { message_id: 7702, chat: { id: 999999, type: 'private' }, from: { id: 999999 }, text: '📋 封禁' },
+  });
+  await panel.sendBans(tap2.ctx);
+  assert.ok(tap2.calls.deleted.some((d) => d.chatId === 999999 && d.msgId === 7702), '2nd trigger msg must be deleted');
+  assert.ok(tap2.calls.deleted.some((d) => d.chatId === 999999 && d.msgId === firstPanelId), 'old panel msg must be deleted');
+  assert.equal(tap2.calls.replies.length, 1, 'new panel must be sent fresh at bottom');
+  assert.equal(tap2.calls.edits.length, 0, 'must not silently edit old panel up above');
+
+  // Visitor message must NEVER be auto-deleted
+  const visitor = { id: 8002, first_name: 'ClientA', username: 'clienta' };
+  const visMsg = mockCtx({
+    chat: { id: 8002, type: 'private' },
+    from: visitor,
+    msg: { message_id: 888, chat: { id: 8002, type: 'private' }, from: visitor, text: '正常访客消息' },
+  });
+  await relay.handleUserMessage(visMsg.ctx);
+  assert.equal(visMsg.calls.deleted.length, 0, 'visitor messages must never be auto-deleted');
+});

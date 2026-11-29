@@ -69,6 +69,16 @@ function pagerRow(prefix, page, totalPages) {
 }
 
 const panelMsgIds = new Map();
+const menuMsgIds = new Map();
+const inputPromptMsgIds = new Map();
+
+/** 安全删除单条站长侧界面/指令消息（绝不用于删除访客消息） */
+async function safeDelete(api, chatId, msgId) {
+  if (!api || !chatId || !msgId) return;
+  try {
+    await api.deleteMessage(chatId, msgId);
+  } catch { /* 消息可能已删或超 48 小时，静默忽略 */ }
+}
 
 async function editPanel(ctx, text, kb) {
   try {
@@ -82,23 +92,55 @@ async function editPanel(ctx, text, kb) {
   }
 }
 
-async function showPanel(ctx, text, kb) {
+/**
+ * 面板统一发在聊天最底部：
+ *  1. 自动删除站长本条触发消息（底栏按键文本或管理指令），保持私聊整洁（不删访客消息）
+ *  2. 删除上一条旧面板消息，避免面板停留在上方看不到变化
+ *  3. 在聊天最底部重新发出新面板
+ */
+async function showPanel(ctx, text, kb, opts = {}) {
   const adminId = ctx.from.id;
-  const old = panelMsgIds.get(adminId);
-  if (old) {
-    try {
-      await ctx.api.editMessageText(ctx.chat.id, old, text, { parse_mode: 'HTML', reply_markup: kb, ...NO_HTML });
-      return;
-    } catch { /* 旧面板消息不可编辑，改为新发 */ }
+  const chatId = ctx.chat.id;
+  if (!ctx.callbackQuery && ctx.msg?.message_id && isAdmin(ctx) && opts.deleteTrigger !== false) {
+    await safeDelete(ctx.api, chatId, ctx.msg.message_id);
+  }
+  const oldPrompt = inputPromptMsgIds.get(adminId);
+  if (oldPrompt) {
+    inputPromptMsgIds.delete(adminId);
+    await safeDelete(ctx.api, chatId, oldPrompt);
+  }
+  const oldPanel = panelMsgIds.get(adminId);
+  if (oldPanel) {
+    panelMsgIds.delete(adminId);
+    await safeDelete(ctx.api, chatId, oldPanel);
   }
   const sent = await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb, ...NO_HTML });
   panelMsgIds.set(adminId, sent.message_id);
 }
 
+/** 重装底栏键盘并自动清理旧 /menu 指令与旧提示 */
+async function sendMenu(ctx) {
+  const adminId = ctx.from.id;
+  const chatId = ctx.chat.id;
+  if (ctx.msg?.message_id && isAdmin(ctx)) {
+    await safeDelete(ctx.api, chatId, ctx.msg.message_id);
+  }
+  const oldMenu = menuMsgIds.get(adminId);
+  if (oldMenu) {
+    menuMsgIds.delete(adminId);
+    await safeDelete(ctx.api, chatId, oldMenu);
+  }
+  const sent = await ctx.reply(
+    '🕰️ <b>管理面板</b>\n\n点底栏按钮进入各模块（旧面板与触发指令会自动清理，新面板始终显示在最底部）：\n📊 统计 · 📋 封禁 · 🗒️ 屏蔽词 · ⚙️ 设置',
+    { parse_mode: 'HTML', reply_markup: adminReplyKeyboard(), ...NO_HTML }
+  );
+  menuMsgIds.set(adminId, sent.message_id);
+}
+
 async function renderPanel(ctx, text, kb) {
   if (ctx.callbackQuery) {
     if (await editPanel(ctx, text, kb)) return;
-    await showPanel(ctx, text, kb);
+    await showPanel(ctx, text, kb, { deleteTrigger: false });
     await ctx.answerCallbackQuery({ text: '已重新打开面板' }).catch(() => {});
     return;
   }
@@ -395,8 +437,9 @@ function wordsKb(page = 0) {
   return { inline_keyboard: rows };
 }
 
-async function sendWords(ctx, page = 0) {
-  await showPanel(ctx, buildWordsText(page), wordsKb(page));
+async function sendWords(ctx, page = 0, notice = '') {
+  const text = notice ? `${notice}\n\n${buildWordsText(page)}` : buildWordsText(page);
+  await showPanel(ctx, text, wordsKb(page));
 }
 
 /* ---------------- 💬 关键词自动回复面板（分页） ---------------- */
@@ -430,8 +473,9 @@ function autoRepliesKb(page = 0) {
   return { inline_keyboard: rows };
 }
 
-async function sendAutoReplies(ctx, page = 0) {
-  await showPanel(ctx, buildAutoRepliesText(page), autoRepliesKb(page));
+async function sendAutoReplies(ctx, page = 0, notice = '') {
+  const text = notice ? `${notice}\n\n${buildAutoRepliesText(page)}` : buildAutoRepliesText(page);
+  await showPanel(ctx, text, autoRepliesKb(page));
 }
 
 /* ---------------- ⚙️ 设置面板 ---------------- */
@@ -482,8 +526,13 @@ function settingsKb() {
   };
 }
 
-async function sendSettings(ctx) {
-  await showPanel(ctx, buildSettingsText(), settingsKb());
+async function sendSettings(ctx, notice = '') {
+  const text = notice ? `${notice}\n\n${buildSettingsText()}` : buildSettingsText();
+  await showPanel(ctx, text, settingsKb());
+}
+
+async function sendHelp(ctx) {
+  await showPanel(ctx, HELP_TEXT, buildHelpKb());
 }
 
 /* ---------------- 底栏文本分发 + 输入模式 ---------------- */
@@ -509,24 +558,26 @@ function handleAdminText(ctx) {
     const words = text.split(/\s+/).filter(Boolean);
     const added = words.filter((w) => store.addWord(w)).length;
     inputModes.delete(ctx.from.id);
-    ctx.reply(`✅ 已添加 ${added} 个屏蔽词（忽略重复 ${words.length - added} 个），当前共 ${store.countWords()} 个。`, NO_HTML)
-      .catch(() => {});
-    sendWords(ctx).catch(() => {});
+    const notice = `✅ 已添加 ${added} 个屏蔽词（忽略重复 ${words.length - added} 个），当前共 ${store.countWords()} 个。`;
+    sendWords(ctx, 0, notice).catch(() => {});
     return true;
   }
 
   if (mode === 'autoban_rule') {
     const rule = parseAutobanRule(text);
     if (!rule) {
-      ctx.reply('格式或范围不对。示例：10m 3（时间窗 1~10080 分钟，次数 1~100 次，支持 m/h）。请重新发送，或点 [取消]。', NO_HTML)
-        .catch(() => {});
+      safeDelete(ctx.api, ctx.chat.id, ctx.msg?.message_id);
+      startInputMode(
+        ctx,
+        'autoban_rule',
+        '❌ 格式或范围不对。示例：<code>10m 3</code>（时间窗 1~10080 分钟，次数 1~100 次，支持 m/h）。请重新发送，或点 [取消]。'
+      );
       return true;
     }
     store.setSetting('autoban_window_min', rule.minutes);
     store.setSetting('autoban_max', rule.max);
     inputModes.delete(ctx.from.id);
-    ctx.reply(`✅ 自动封禁规则已更新：${rule.minutes} 分钟内命中 ${rule.max} 次。`, NO_HTML).catch(() => {});
-    sendSettings(ctx).catch(() => {});
+    sendSettings(ctx, `✅ 自动封禁规则已更新：${rule.minutes} 分钟内命中 ${rule.max} 次。`).catch(() => {});
     return true;
   }
 
@@ -534,8 +585,7 @@ function handleAdminText(ctx) {
     const cleaned = text.trim().slice(0, 500);
     store.setSetting('away_message', cleaned);
     inputModes.delete(ctx.from.id);
-    ctx.reply('✅ 离开自动回复文案已更新。', NO_HTML).catch(() => {});
-    sendSettings(ctx).catch(() => {});
+    sendSettings(ctx, '✅ 离开自动回复文案已更新。').catch(() => {});
     return true;
   }
 
@@ -544,46 +594,66 @@ function handleAdminText(ctx) {
     const val = trimmed === '默认' || trimmed === 'reset' ? '' : trimmed.slice(0, 500);
     store.setSetting('welcome_message', val);
     inputModes.delete(ctx.from.id);
-    ctx.reply(val ? '✅ 自定义欢迎语已更新。' : '✅ 已恢复默认欢迎语。', NO_HTML).catch(() => {});
-    sendSettings(ctx).catch(() => {});
+    sendSettings(ctx, val ? '✅ 自定义欢迎语已更新。' : '✅ 已恢复默认欢迎语。').catch(() => {});
     return true;
   }
 
   if (mode === 'ar_add') {
     const sep = text.indexOf('|');
     if (sep <= 0 || sep === text.length - 1) {
-      ctx.reply('格式不对。请用竖线分隔：<code>关键词 | 自动回复内容</code>（例如：<code>价格 | 请留言说明需求，我会尽快报价</code>），或点 [取消]。', { parse_mode: 'HTML', ...NO_HTML })
-        .catch(() => {});
+      safeDelete(ctx.api, ctx.chat.id, ctx.msg?.message_id);
+      startInputMode(
+        ctx,
+        'ar_add',
+        '❌ 格式不对。请用竖线分隔：<code>关键词 | 自动回复内容</code>（例如：<code>价格 | 请留言说明需求，我会尽快报价</code>），或点 [取消]。'
+      );
       return true;
     }
     const kw = text.slice(0, sep).trim();
     const rp = text.slice(sep + 1).trim();
     const saved = store.addAutoReply(kw, rp);
     if (!saved) {
-      ctx.reply('关键词或回复内容不能为空，请重新发送或点 [取消]。', NO_HTML).catch(() => {});
+      safeDelete(ctx.api, ctx.chat.id, ctx.msg?.message_id);
+      startInputMode(ctx, 'ar_add', '❌ 关键词或回复内容不能为空，请重新发送或点 [取消]。');
       return true;
     }
     inputModes.delete(ctx.from.id);
-    ctx.reply(`✅ 已保存自动回复规则 #${saved.id}：「${saved.keyword}」`, NO_HTML).catch(() => {});
-    sendAutoReplies(ctx, 0).catch(() => {});
+    sendAutoReplies(ctx, 0, `✅ 已保存自动回复规则 #${saved.id}：「${escapeHtml(saved.keyword)}」`).catch(() => {});
     return true;
   }
 
   return false;
 }
 
-function startInputMode(ctx, mode, prompt) {
-  inputModes.set(ctx.from.id, mode);
-  return ctx.reply(prompt, {
+async function startInputMode(ctx, mode, prompt) {
+  const adminId = ctx.from.id;
+  inputModes.set(adminId, mode);
+  const oldPrompt = inputPromptMsgIds.get(adminId);
+  if (oldPrompt) {
+    inputPromptMsgIds.delete(adminId);
+    await safeDelete(ctx.api, ctx.chat.id, oldPrompt);
+  }
+  const sent = await ctx.reply(prompt, {
     parse_mode: 'HTML',
     reply_markup: { inline_keyboard: [[{ text: '❌ 取消', callback_data: 'cancel:input' }]] },
     ...NO_HTML,
-  }).catch(() => {});
+  }).catch(() => null);
+  if (sent?.message_id) inputPromptMsgIds.set(adminId, sent.message_id);
 }
 
-function clearInputMode(ctx) {
-  inputModes.delete(ctx.from.id);
-  ctx.reply('已退出输入模式。', NO_HTML).catch(() => {});
+async function clearInputMode(ctx) {
+  const adminId = ctx.from.id;
+  inputModes.delete(adminId);
+  if (!ctx.callbackQuery && ctx.msg?.message_id && isAdmin(ctx)) {
+    await safeDelete(ctx.api, ctx.chat.id, ctx.msg.message_id);
+  }
+  const oldPrompt = inputPromptMsgIds.get(adminId);
+  if (oldPrompt) {
+    inputPromptMsgIds.delete(adminId);
+    await safeDelete(ctx.api, ctx.chat.id, oldPrompt);
+  } else if (ctx.callbackQuery?.message?.message_id) {
+    await safeDelete(ctx.api, ctx.chat.id, ctx.callbackQuery.message.message_id);
+  }
 }
 
 /* ---------------- 内联回调路由 ---------------- */
@@ -776,7 +846,7 @@ async function handlePanelCallback(ctx) {
         break;
 
       case 'cancel:input':
-        clearInputMode(ctx);
+        await clearInputMode(ctx);
         await ack('已取消');
         break;
 
@@ -823,7 +893,11 @@ module.exports = {
   sendWords,
   sendAutoReplies,
   sendSettings,
+  sendHelp,
+  sendMenu,
   sendDatabaseBackup,
+  safeDelete,
+  panelMsgIds,
   parseAutobanRule,
   handleAdminText,
   handlePanelCallback,
