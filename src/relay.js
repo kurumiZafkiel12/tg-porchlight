@@ -110,7 +110,10 @@ async function relayMessage(api, msg, profileChanged) {
     }
   }
 
-  const sent = await api.copyMessage(config.ADMIN_ID, msg.chat.id, msg.message_id);
+  // 每条转发的消息都自带操作按钮（封禁 ⇄ 解封 切换），实现全按钮交互
+  const sent = await api.copyMessage(config.ADMIN_ID, msg.chat.id, msg.message_id, {
+    reply_markup: panel.msgActionKb(from.id),
+  });
   const c = contentOf(msg);
   store.logMessage({
     userId: from.id,
@@ -214,9 +217,14 @@ async function handleUserEdit(ctx) {
 
   try {
     if (em.text != null) {
-      await ctx.api.editMessageText(config.ADMIN_ID, row.admin_msg_id, em.text);
+      await ctx.api.editMessageText(config.ADMIN_ID, row.admin_msg_id, em.text, {
+        reply_markup: panel.msgActionKb(row.user_id),
+      });
     } else if (em.caption != null) {
-      await ctx.api.editMessageCaption(config.ADMIN_ID, row.admin_msg_id, { caption: em.caption });
+      await ctx.api.editMessageCaption(config.ADMIN_ID, row.admin_msg_id, {
+        caption: em.caption,
+        reply_markup: panel.msgActionKb(row.user_id),
+      });
     }
   } catch (e) {
     console.error('[handleUserEdit] 同步编辑失败:', e.message);

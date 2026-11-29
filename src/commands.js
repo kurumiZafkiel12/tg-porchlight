@@ -29,41 +29,12 @@ async function resolveTarget(ctx, arg) {
 /* ---------------- 管理端命令 ---------------- */
 
 function cmdHelp(ctx) {
-  ctx.reply(
-    [
-      '<b>🕰️ porchlight · 站长命令</b>',
-      '',
-      '<b>面板</b>',
-      '/menu — 打开管理面板（底栏快捷键：📊 统计 / 📋 封禁 / 🗒️ 屏蔽词 / ⚙️ 设置）',
-      '/cancel — 退出面板输入模式',
-      '',
-      '<b>会话</b>',
-      '/help — 本帮助',
-      '/stats — 统计面板',
-      '/id — 回复某条用户消息查看其 ID',
-      '/r &lt;用户ID&gt; &lt;内容&gt; — 不引用消息直接回信（纯文本）',
-      '',
-      '<b>封禁</b>',
-      '/ban — 回复用户消息封禁对方；或 /ban &lt;ID|@用户名&gt;',
-      '/unban — 同上用法，解除封禁',
-      '/banned — 封禁名单',
-      '',
-      '<b>屏蔽词</b>',
-      '/addword &lt;词&gt; — 添加屏蔽词',
-      '/delword &lt;词&gt; — 删除屏蔽词',
-      '/words — 查看屏蔽词',
-      '/filter_on /filter_off — 开关屏蔽词过滤',
-      '',
-      '<b>自动封禁</b>',
-      '/autoban — 查看当前设置',
-      '/autoban_set &lt;时间窗&gt; &lt;次数&gt; — 如 /autoban_set 10m 3 = 10 分钟内命中 3 次自动封',
-      '/autoban_on /autoban_off — 开关自动封禁',
-      '/autoban_reset &lt;ID&gt; — 清空某用户的命中记录',
-      '',
-      '<b>提示</b>：回复任意一条转发的用户消息即可回信；编辑已发出的消息会同步给对方。',
-    ].join('\n'),
-    { parse_mode: 'HTML', reply_markup: panel.adminReplyKeyboard(), ...NO_HTML }
-  );
+  // 帮助按钮化：正文极简，完整命令收进「📖 完整命令速查」按钮
+  ctx.reply(panel.HELP_TEXT, {
+    parse_mode: 'HTML',
+    reply_markup: panel.buildHelpKb(),
+    ...NO_HTML,
+  });
 }
 
 function cmdStats(ctx) {

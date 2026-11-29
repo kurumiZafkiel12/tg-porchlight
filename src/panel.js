@@ -65,6 +65,108 @@ function parseAutobanRule(text) {
   return { minutes, max: Number(m[3]) };
 }
 
+/* ---------------- 消息级按钮（每条转发消息自带） ---------------- */
+
+/** 访客消息下方的操作按钮：封禁 ⇄ 解封 可来回切换 */
+const msgActionKb = (userId, banned = false) => ({
+  inline_keyboard: [banned
+    ? [{ text: '✅ 已封禁 · 点此解封', callback_data: `bm:unban:${userId}` }]
+    : [
+        { text: '🚫 封禁', callback_data: 'bm:ask' },
+        { text: '🏠 主页', url: `tg://user?id=${userId}` },
+      ]],
+});
+
+async function handleMsgActionCallback(ctx) {
+  if (!isAdmin(ctx)) return;
+  const parts = ctx.callbackQuery.data.split(':'); // bm:ask | bm:yes:<id> | bm:no:<id> | bm:unban:<id>
+  const msgId = ctx.callbackQuery.message?.message_id;
+  const row = msgId && store.findByAdminMsgId(msgId);
+  const ack = (t) => ctx.answerCallbackQuery(t ? { text: t } : undefined).catch(() => {});
+
+  if (!row || row.direction !== 'in') {
+    await ack('找不到对应的访客消息（记录可能已过期）');
+    return;
+  }
+  const user = store.getUser(row.user_id);
+  if (!user) {
+    await ack('用户不存在');
+    return;
+  }
+
+  try {
+    if (parts[1] === 'ask') {
+      if (user.banned) {
+        await ctx.editMessageReplyMarkup(msgActionKb(user.id, true));
+        await ack('该用户已在封禁名单里');
+        return;
+      }
+      await ctx.editMessageReplyMarkup({
+        inline_keyboard: [[
+          { text: `⛔ 确认封禁该用户？`, callback_data: `bm:yes:${user.id}` },
+          { text: '❌ 取消', callback_data: `bm:no:${user.id}` },
+        ]],
+      });
+      await ack();
+    } else if (parts[1] === 'yes') {
+      store.banUser(Number(parts[2]), '消息按钮封禁');
+      await ctx.editMessageReplyMarkup(msgActionKb(user.id, true));
+      await ack('🚫 已封禁，其后续消息不再转发');
+    } else if (parts[1] === 'no') {
+      await ctx.editMessageReplyMarkup(msgActionKb(user.id, user.banned));
+      await ack('已取消');
+    } else if (parts[1] === 'unban') {
+      store.unbanUser(user.id);
+      await ctx.editMessageReplyMarkup(msgActionKb(user.id, false));
+      await ack('✅ 已解封，消息恢复转发');
+    }
+  } catch (e) {
+    console.error('[bm] 消息按钮处理失败:', e.message);
+    await ack('操作失败，请重试');
+  }
+}
+
+/* ---------------- 📖 帮助面板（按钮化，不再是命令墙） ---------------- */
+
+const HELP_TEXT = [
+  '🕰️ <b>porchlight · 站长面板</b>',
+  '',
+  '点下面的按钮操作，几乎不用打命令：',
+  '• 底栏四键 = 四大模块（统计/封禁/屏蔽词/设置）',
+  '• 每条访客消息下方自带 [🚫 封禁] 按钮',
+  '• 回复任意访客消息 = 给对方回信',
+  '• 需要输入时按提示直接发内容，/cancel 退出',
+  '',
+  '/menu — 重装底栏键盘',
+].join('\n');
+
+const FULL_CMDS_TEXT = [
+  '<b>📖 完整命令速查（都可以用按钮替代）</b>',
+  '',
+  '<b>面板</b>',
+  '/menu — 管理面板 · /cancel — 退出输入模式 · /help — 帮助',
+  '',
+  '<b>会话</b>',
+  '/stats — 统计 · /id — 回复用户消息查看 ID · /r &lt;ID&gt; &lt;内容&gt; — 免引用回信',
+  '',
+  '<b>封禁</b>',
+  '/ban [ID|@名] · /unban [ID|@名] · /banned 名单',
+  '',
+  '<b>屏蔽词</b>',
+  '/addword &lt;词&gt; · /delword &lt;词&gt; · /words · /filter_on /filter_off',
+  '',
+  '<b>自动封禁</b>',
+  '/autoban · /autoban_set 10m 3 · /autoban_on /autoban_off · /autoban_reset &lt;ID&gt;',
+].join('\n');
+
+const buildHelpKb = () => ({
+  inline_keyboard: [
+    [{ text: '📊 统计', callback_data: 'stats:show' }, { text: '📋 封禁', callback_data: 'bans:show' }],
+    [{ text: '🗒️ 屏蔽词', callback_data: 'bw:show' }, { text: '⚙️ 设置', callback_data: 'set:show' }],
+    [{ text: '📖 完整命令速查', callback_data: 'help:cmds' }],
+  ],
+});
+
 /* ---------------- 📊 统计 ---------------- */
 
 function buildStatsText() {
@@ -343,6 +445,18 @@ async function handlePanelCallback(ctx) {
         await ack('已取消');
         break;
 
+      case 'help:cmds':
+        await safeEdit(ctx, FULL_CMDS_TEXT, {
+          inline_keyboard: [[{ text: '◀️ 返回', callback_data: 'help:back' }]],
+        });
+        await ack();
+        break;
+
+      case 'help:back':
+        await safeEdit(ctx, HELP_TEXT, buildHelpKb());
+        await ack();
+        break;
+
       default:
         await ack();
     }
@@ -353,7 +467,8 @@ async function handlePanelCallback(ctx) {
 }
 
 function register(bot) {
-  bot.callbackQuery(/^(menu|stats|bans|bw|set|cancel):/, handlePanelCallback);
+  bot.callbackQuery(/^(menu|stats|bans|bw|set|cancel|help):/, handlePanelCallback);
+  bot.callbackQuery(/^bm:/, handleMsgActionCallback);
 }
 
 module.exports = {
@@ -364,6 +479,9 @@ module.exports = {
   handleAdminText,
   handlePanelCallback,
   clearInputMode,
+  msgActionKb,
+  HELP_TEXT,
+  buildHelpKb,
   inputModes,
   register,
 };
