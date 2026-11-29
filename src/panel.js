@@ -13,7 +13,7 @@
 
 const store = require('./db');
 const { config } = require('./config');
-const { isAdmin, escapeHtml } = require('./util');
+const { isAdmin, escapeHtml, fmtTs } = require('./util');
 const { getVerifyMode, VERIFY_MODE_LABELS } = require('./verify');
 
 const NO_HTML = { link_preview_options: { is_disabled: true } };
@@ -67,13 +67,30 @@ function parseAutobanRule(text) {
 
 /* ---------------- 消息级按钮（每条转发消息自带） ---------------- */
 
-/** 访客消息下方的操作按钮：封禁 ⇄ 解封 可来回切换 */
-const msgActionKb = (userId, banned = false) => ({
+/** 发送者署名：优先 @用户名，其次昵称（截断） */
+const senderTag = (user) => {
+  const base = user.username
+    ? `@${user.username}`
+    : (user.first_name || '匿名').trim();
+  return base.length > 20 ? `${base.slice(0, 19)}…` : base;
+};
+
+const whoButton = (user) => ({
+  text: `${user.banned ? '⛔' : '👤'} ${senderTag(user)}`,
+  callback_data: 'bm:who',
+});
+
+/** 访客消息下方的操作按钮：[👤 发送者] [🚫 封禁] [🏠 主页]，封禁 ⇄ 解封 可来回切换 */
+const msgActionKb = (user, banned = !!user.banned) => ({
   inline_keyboard: [banned
-    ? [{ text: '✅ 已封禁 · 点此解封', callback_data: `bm:unban:${userId}` }]
+    ? [
+        whoButton(user),
+        { text: '✅ 已封禁 · 点此解封', callback_data: `bm:unban:${user.id}` },
+      ]
     : [
+        whoButton(user),
         { text: '🚫 封禁', callback_data: 'bm:ask' },
-        { text: '🏠 主页', url: `tg://user?id=${userId}` },
+        { text: '🏠 主页', url: `tg://user?id=${user.id}` },
       ]],
 });
 
@@ -94,10 +111,23 @@ async function handleMsgActionCallback(ctx) {
     return;
   }
 
+  // 👤 发送者按钮：弹出完整身份
+  if (parts[1] === 'who') {
+    const status = user.banned
+      ? '⛔ 已封禁（' + escapeHtml(user.ban_reason || '未注明原因') + '）'
+      : user.verified ? '✅ 已验证' : '⏳ 未验证';
+    await ctx.answerCallbackQuery({
+      text: `👤 ${user.first_name || '匿名'}${user.username ? ` (@${user.username})` : ''}\n` +
+            `🆔 ${user.id}\n${status}\n🗓️ 首次联系：${fmtTs(user.first_seen)}`,
+      show_alert: true,
+    }).catch(() => {});
+    return;
+  }
+
   try {
     if (parts[1] === 'ask') {
       if (user.banned) {
-        await ctx.editMessageReplyMarkup(msgActionKb(user.id, true));
+        await ctx.editMessageReplyMarkup(msgActionKb(user, true));
         await ack('该用户已在封禁名单里');
         return;
       }
@@ -110,14 +140,14 @@ async function handleMsgActionCallback(ctx) {
       await ack();
     } else if (parts[1] === 'yes') {
       store.banUser(Number(parts[2]), '消息按钮封禁');
-      await ctx.editMessageReplyMarkup(msgActionKb(user.id, true));
+      await ctx.editMessageReplyMarkup(msgActionKb(user, true));
       await ack('🚫 已封禁，其后续消息不再转发');
     } else if (parts[1] === 'no') {
-      await ctx.editMessageReplyMarkup(msgActionKb(user.id, user.banned));
+      await ctx.editMessageReplyMarkup(msgActionKb(user));
       await ack('已取消');
     } else if (parts[1] === 'unban') {
       store.unbanUser(user.id);
-      await ctx.editMessageReplyMarkup(msgActionKb(user.id, false));
+      await ctx.editMessageReplyMarkup(msgActionKb(user, false));
       await ack('✅ 已解封，消息恢复转发');
     }
   } catch (e) {
@@ -479,6 +509,7 @@ module.exports = {
   handleAdminText,
   handlePanelCallback,
   clearInputMode,
+  senderTag,
   msgActionKb,
   HELP_TEXT,
   buildHelpKb,

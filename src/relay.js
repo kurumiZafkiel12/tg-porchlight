@@ -110,10 +110,12 @@ async function relayMessage(api, msg, profileChanged) {
     }
   }
 
-  // 每条转发的消息都自带操作按钮（封禁 ⇄ 解封 切换），实现全按钮交互
-  const sent = await api.copyMessage(config.ADMIN_ID, msg.chat.id, msg.message_id, {
-    reply_markup: panel.msgActionKb(from.id),
-  });
+  // 每条转发的消息都自带署名 + 操作按钮，实现全按钮交互
+  // 媒体消息的说明文字前加「👤 署名：」前缀，一眼区分谁发的
+  const tag = panel.senderTag(user);
+  const copyOpts = { reply_markup: panel.msgActionKb(user) };
+  if (msg.caption) copyOpts.caption = `👤 ${tag}：${msg.caption}`;
+  const sent = await api.copyMessage(config.ADMIN_ID, msg.chat.id, msg.message_id, copyOpts);
   const c = contentOf(msg);
   store.logMessage({
     userId: from.id,
@@ -216,14 +218,15 @@ async function handleUserEdit(ctx) {
   }
 
   try {
+    const user = store.getUser(row.user_id);
+    const markup = user ? panel.msgActionKb(user) : undefined;
     if (em.text != null) {
-      await ctx.api.editMessageText(config.ADMIN_ID, row.admin_msg_id, em.text, {
-        reply_markup: panel.msgActionKb(row.user_id),
-      });
+      await ctx.api.editMessageText(config.ADMIN_ID, row.admin_msg_id, em.text, { reply_markup: markup });
     } else if (em.caption != null) {
+      const tag = user ? panel.senderTag(user) : '';
       await ctx.api.editMessageCaption(config.ADMIN_ID, row.admin_msg_id, {
-        caption: em.caption,
-        reply_markup: panel.msgActionKb(row.user_id),
+        caption: `👤 ${tag}：${em.caption}`,
+        reply_markup: markup,
       });
     }
   } catch (e) {
