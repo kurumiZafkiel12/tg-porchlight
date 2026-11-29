@@ -1,67 +1,152 @@
+<div align="center">
+
 # 🕰️ tg-porchlight
 
-> 门口为你留一盏灯 —— 跑在 VPS 上的 Telegram 双向私聊机器人（客服）。
-> 访客看得到你在，但门由你控制：验证、屏蔽词、封禁，一应俱全。
+**门口为你留一盏灯 —— 跑在 VPS 上的 Telegram 双向私聊机器人**
 
-用户私聊 Bot 发消息 → 消息直达你的 Telegram 账号；你回复那条消息 → 对方收到 Bot 的回信。就像在门口留了一盏 porch light（门廊灯）：别人随时能找到你，而你不用暴露私人身份，还能决定谁进得来。
+访客随时能找到你，门由你控制：验证、屏蔽词、封禁，一应俱全。
 
-- **Node.js + SQLite**，单机零外部依赖，内存占用约 40~70 MB
-- **长轮询**：不需要域名、不需要 HTTPS 证书、不需要反向代理
-- 数据全部存在你自己的 VPS 上，无任何第三方中转
-- MIT 协议，代码完整无删减，可自行审查
+`Node.js + SQLite` · `长轮询免域名` · `数据全在自己 VPS` · `MIT 开源`
 
-## 功能
+**[🚀 十分钟部署教程（往下翻）](#-十分钟部署教程)** · [环境变量](#-环境变量) · [命令表](#-命令) · [常见问题](#-常见问题-faq)
 
-### 核心
+</div>
 
-| 功能 | 说明 |
-| --- | --- |
-| 双向转发 | 文字、图片、视频、语音、贴纸、文件、位置、联系人，一律 `copyMessage` 原样转 |
-| 一对一会话 | 站长私聊里看到的是访客的消息流，回复哪条就回给谁，多人不串 |
-| 访客名片 | 新访客自动发资料卡片（昵称 / @用户名 / ID），带「封禁」「主页」按钮；改资料会推送更新卡片 |
-| 编辑同步 | 任何一方编辑已发出的文字/媒体说明，对侧副本同步修改（映射存 SQLite，重启不丢） |
-| 免验证直达 | 站长回复无需任何前缀，也可以用 `/r <ID> <内容>` 直接回信 |
+---
 
-### 防骚扰
+## 这是什么
+
+用户私聊 Bot 发消息 → 消息直达你的 Telegram 账号；你回复那条消息 → 对方收到 Bot 的回信。
+
+就像在门口留了一盏 porch light（门廊灯）：别人随时能找到你，而你不用暴露私人账号，还能决定谁进得来。
+
+### 功能一览
+
+**核心**
 
 | 功能 | 说明 |
 | --- | --- |
-| CAS 黑名单联防 | 首次联系自动查 [CAS](https://cas.chat) 全球广告号库，命中静默拦截（可关） |
-| 蜜罐验证 | 首次私聊需点按钮验证；「我是真人」放行，另有「免验证/领奖励」陷阱按钮专抓群控脚本——脚本乱点秒中招，真人手滑一次只是警告，累计 2 次自动拉黑 |
-| 屏蔽词过滤 | 命中屏蔽词的消息直接拦截，不进你的账号 |
-| 自动封禁 | N 分钟内命中屏蔽词 M 次自动拉黑（如 `/autoban_set 10m 3`） |
-| 手动封禁 | `/ban`、名片按钮一键封禁，`/unban` 解封 |
+| 双向转发 | 文字、图片、视频、语音、贴纸、文件、位置、联系人，一律原样转 |
+| 一对一会话 | 回复哪条消息就回给谁，多访客互不干扰 |
+| 访客名片 | 新访客自动推送资料卡（昵称 / @用户名 / ID），带「封禁」「主页」按钮；改资料自动推送更新卡 |
+| 编辑同步 | 任何一方编辑已发出的文字 / 媒体说明，对侧副本同步修改（重启不丢） |
+| 免引用回信 | 直接回复即可；也可 `/r <ID> <内容>` |
 
-### 统计与落库
+**防骚扰（5 层）**
 
-- `/stats`：用户总数、今日新增、今日收发消息量、活跃用户、封禁数等
-- 全部消息落库 SQLite（可开关）：统计现成，未来想加 Web 面板/历史搜索随时能上
+| 层 | 说明 |
+| --- | --- |
+| ① CAS 全球联防 | 首次联系自动查 [CAS](https://cas.chat) 广告号黑名单，命中静默拦截（可关） |
+| ② 蜜罐验证 | 新访客需点按钮验证：「我是真人」放行；「免验证/领奖励」是陷阱按钮，群控脚本乱点秒中招；真人手滑 1 次只是警告，累计 2 次自动拉黑 |
+| ③ 屏蔽词过滤 | 命中屏蔽词的消息直接拦截，不进你的账号 |
+| ④ 自动封禁 | N 分钟内命中 M 次自动拉黑（如 `/autoban_set 10m 3`） |
+| ⑤ 手动封禁 | `/ban` 或名片按钮一键封，`/unban` 解封 |
+
+**统计与落库**
+
+- `/stats`：用户总数、今日新增、今日收发量、活跃用户、封禁数
+- 消息全量落库 SQLite（可开关），未来想加 Web 面板随时能上
 - 内容层按 `RETENTION_DAYS` 自动清理（默认 90 天），元数据永久保留
 
-## 快速开始
+**为什么选它**
 
-### 1. 准备（3 分钟）
+- 单机零外部依赖，内存占用约 40~70 MB，小鸡 VPS 也带得动
+- 长轮询模式：**不需要域名、不需要 HTTPS 证书、不需要反向代理、不需要 Cloudflare**
+- 数据全部存在你自己的 VPS 上，无任何第三方中转
+- 代码完整开源（MIT），无后门、无遥测，欢迎审查
 
-1. Telegram 找 **@BotFather** 发 `/newbot`，建 Bot，记下 `BOT_TOKEN`
-2. 找 **@userinfobot** 拿你的数字 ID，即 `ADMIN_ID`
+---
 
-### 2. 部署
+<a id="教程"></a>
+## 🚀 十分钟部署教程
 
-**方式 A · 裸机（systemd）**
+> 零基础照着做即可。你只需要：一台任意 VPS（512MB 内存以上）、一个 Telegram 账号、10 分钟。
+
+### 第 1 步 · 创建机器人（3 分钟）
+
+1. Telegram 里搜索并打开 **@BotFather**
+2. 发送 `/newbot`
+3. 按提示：
+   - 输入 Bot 的**显示名称**（随便起，比如 `My Porchlight`）
+   - 输入 Bot 的**用户名**（必须以 `bot` 结尾，比如 `my_porchlight_bot`）
+4. BotFather 会回复一段信息，里面的 **token 长这样**：
+
+   ```
+   7284531120:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+   ```
+
+5. 📋 把这串 token 复制保存好（后面叫 `BOT_TOKEN`），**不要发给任何人**
+
+### 第 2 步 · 获取你自己的数字 ID（1 分钟）
+
+1. Telegram 里搜索并打开 **@userinfobot**
+2. 随便发一条消息，它会回复你的信息，其中 **Id** 一栏是一串纯数字，比如 `123456789`
+3. 📋 记下这串数字（后面叫 `ADMIN_ID`）
+
+### 第 3 步 · VPS 上安装 Node.js（2 分钟）
+
+SSH 登录你的 VPS 后执行。**Node 必须 ≥ 18**，Ubuntu/Debian 推荐用 NodeSource 装 22.x：
 
 ```bash
-git clone https://github.com/<你的用户名>/tg-porchlight.git
-cd tg-porchlight
-npm install          # 部分小内存 VPS 需先 apt install -y build-essential python3
-cp .env.example .env
-nano .env            # 填 BOT_TOKEN 和 ADMIN_ID
-node src/index.js    # 前台试跑，确认输出「porchlight 已点亮」
+# Ubuntu / Debian
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt-get install -y nodejs
+
+# CentOS / Alma / Rocky
+curl -fsSL https://rpm.nodesource.com/setup_22.x | sudo bash -
+sudo yum install -y nodejs
+
+node -v   # 应显示 v22.x
 ```
 
-注册 systemd 服务（开机自启 + 崩溃自动拉起）：
+### 第 4 步 · 下载项目 + 安装依赖（2 分钟）
+
+```bash
+git clone https://github.com/kurumiZafkiel12/tg-porchlight.git
+cd tg-porchlight
+npm install
+```
+
+> 💡 如果 `npm install` 报编译错误（多为 128/256MB 小鸡），先装编译工具再重试：
+> `sudo apt-get install -y build-essential python3`
+
+### 第 5 步 · 填写配置（1 分钟）
+
+```bash
+cp .env.example .env
+nano .env    # 或 vi / vim
+```
+
+把两个必填项填上：
 
 ```ini
-# /etc/systemd/system/porchlight.service
+BOT_TOKEN=7284531120:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+ADMIN_ID=123456789
+```
+
+保存退出（nano：`Ctrl+O` 回车 `Ctrl+X`）。其余配置项都有默认值，[见下表](#-环境变量)。
+
+### 第 6 步 · 试跑（1 分钟）
+
+```bash
+node src/index.js
+```
+
+看到这两行就是成功了：
+
+```
+✅ porchlight 已点亮：@my_porchlight_bot
+   管理端：私聊 Bot（ADMIN_ID=123456789），回复用户消息即可回信
+```
+
+按 `Ctrl+C` 先停掉，接下来注册成系统服务让它常驻。
+
+### 第 7 步 · 注册系统服务（2 分钟，二选一）
+
+**方式 A · systemd（推荐，裸机最轻）**
+
+```bash
+sudo tee /etc/systemd/system/porchlight.service > /dev/null <<'EOF'
 [Unit]
 Description=tg-porchlight Telegram relay bot
 After=network-online.target
@@ -75,33 +160,33 @@ RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
-```
+EOF
 
-```bash
+# ⚠️ 把 WorkingDirectory 改成你的实际项目路径（pwd 命令查看）
+
 sudo systemctl daemon-reload
-sudo systemctl enable --now porchlight
-journalctl -u porchlight -f   # 看日志
+sudo systemctl enable --now porchlight     # 启动 + 开机自启
+journalctl -u porchlight -f                # 查看实时日志（Ctrl+C 退出查看）
 ```
-
-> 注意把 `WorkingDirectory` 改成你的实际目录。
 
 **方式 B · Docker**
 
 ```bash
-git clone https://github.com/<你的用户名>/tg-porchlight.git
-cd tg-porchlight
-cp .env.example .env && nano .env
+cp .env.example .env && nano .env          # 同样先填好配置
 docker compose up -d --build
 docker logs -f tg-porchlight
 ```
 
-### 3. 验证
+### 第 8 步 · 验收（1 分钟）
 
-1. 用另一个账号给 Bot 发 `/start`，点击「我是真人」，随便发条消息
-2. 你的 Telegram 收到访客卡片和这条消息
-3. 回复那条消息，对方应收到你的回信
+1. 用**另一个 Telegram 账号**（或让朋友）给你的 Bot 发 `/start`
+2. 点击「✅ 我是真人」按钮，再随便发一条消息
+3. 你的账号应收到：🆕 访客名片 + 这条消息
+4. **回复**那条消息 → 对方应收到你的回信 🎉
 
-## 环境变量
+---
+
+## ⚙️ 环境变量
 
 | 变量 | 必填 | 默认 | 说明 |
 | --- | --- | --- | --- |
@@ -112,9 +197,9 @@ docker logs -f tg-porchlight
 | `RETENTION_DAYS` | | `90` | 内容保留天数，超期自动清理；`0` = 永久 |
 | `ENABLE_CAS` | | `true` | 首次联系查 CAS 广告号黑名单 |
 
-## 命令
+## ⌨️ 命令
 
-### 访客侧
+### 访客侧（别人看到的）
 
 | 命令 | 说明 |
 | --- | --- |
@@ -129,41 +214,98 @@ docker logs -f tg-porchlight
 | `/stats` | 统计面板 |
 | `/ban` `/unban` | 回复用户消息直接封/解；或带 `<ID|@用户名>` |
 | `/banned` | 封禁名单 |
-| `/addword` `/delword` `/words` | 屏蔽词增删查 |
+| `/addword` `/delword` `/words` | 屏蔽词增删查（`/addword` 可一次加多个，空格分隔） |
 | `/filter_on` `/filter_off` | 屏蔽词过滤开关 |
 | `/autoban` | 自动封禁设置 |
-| `/autoban_set 10m 3` | 10 分钟内命中 3 次自动封禁 |
+| `/autoban_set 10m 3` | 10 分钟内命中 3 次自动封禁（时间窗支持 `m`/`h`） |
 | `/autoban_on` `/autoban_off` `/autoban_reset <ID>` | 自动封禁开关 / 清空命中记录 |
 | `/id` | 回复用户消息查看其 ID |
 | `/r <ID> <内容>` | 不引用消息直接回信（纯文本） |
 
-## 隐私与安全
+## 🔧 日常运维
 
-- **BOT_TOKEN 即全部权限**：不要提交到 Git、不要发给别人；泄漏后在 BotFather 发 `/revoke` 换新
+```bash
+# 看实时日志
+journalctl -u porchlight -f
+
+# 更新到最新版
+cd /root/tg-porchlight && git pull && npm install && sudo systemctl restart porchlight
+
+# 备份数据库（聊天记录、封禁名单全在里面）
+cp data/bot.db ~/backup/bot-$(date +%F).db
+
+# 换 Bot Token：BotFather 发 /revoke 拿新 token → 改 .env → 重启服务
+sudo systemctl restart porchlight
+```
+
+## ❓ 常见问题 FAQ
+
+<details>
+<summary><b>npm install 报错 / better-sqlite3 编译失败</b></summary>
+
+小内存 VPS 常见。装编译工具后重试：
+
+```bash
+sudo apt-get install -y build-essential python3
+rm -rf node_modules && npm install
+```
+</details>
+
+<details>
+<summary><b>启动报 401 Unauthorized</b></summary>
+
+`BOT_TOKEN` 填错或已被撤销。去 BotFather 发 `/mybots` → 选你的 Bot → API Token 确认，或 `/revoke` 换新的，改 `.env` 后重启。
+</details>
+
+<details>
+<summary><b>访客发消息我收不到</b></summary>
+
+依次检查：① 你有没有先给 Bot 发过一次消息（Telegram 要求用户先主动 start 过 Bot，Bot 才能发消息给你——用你自己的账号给 Bot 发一句 `/start` 即可）；② 该访客是否被你封禁过（`/banned` 查看）；③ `journalctl -u porchlight` 看有无报错。
+</details>
+
+<details>
+<summary><b>回复发不出去，提示发送失败</b></summary>
+
+对方可能拉黑了你的 Bot 或注销了账号，无法避免，属 Telegram 平台限制。
+</details>
+
+<details>
+<summary><b>统计里的「今日」按什么时区算</b></summary>
+
+按 VPS 系统时区。想让统计按北京时间，可在 systemd 服务里加 `Environment=TZ=Asia/Shanghai`（[Service] 段），然后 `daemon-reload` + `restart`。
+</details>
+
+<details>
+<summary><b>想清空全部数据重来</b></summary>
+
+停服务 → 删 `data/bot.db` → 起服务。所有用户、封禁、统计都会归零。
+</details>
+
+## 🔒 隐私与安全
+
+- **BOT_TOKEN 即 Bot 的全部权限**：不要提交到 Git、不要发给别人；泄漏后在 BotFather 发 `/revoke` 换新并更新 `.env`
 - **聊天数据在你自己的 VPS 上**：SQLite 单文件，备份 = 复制 `data/bot.db`；介意明文留存可设 `MESSAGE_LOG=false`
 - **管理命令只认 `ADMIN_ID`**：别人的私聊里发管理命令无效，也不会被转发
 - **CAS 查询**：仅发送访客的数字 ID 给 cas.chat 公开接口，不发消息内容；`ENABLE_CAS=false` 可整体关闭
-- 代码完整开源（MIT），无后门、无遥测，欢迎审查
 
-## 已知限制
+## ⚠️ 已知限制
 
-- **删除消息不能同步**：Telegram 不向 Bot 推送删除事件，这是平台限制
+- **删除消息不能同步**：Telegram 不向 Bot 推送删除事件，平台限制，所有同类 Bot 一样
 - **编辑同步仅限文字/媒体说明**：替换媒体暂不支持
 - **相册**：Telegram 把相册拆成多条消息，各自转发（与 nfd 等同类 Bot 一致）
-- **/@用户名封禁**只能封「联系过 Bot 且留下用户名」的用户（Bot 无法凭空解析用户名）
-- 编辑对应记录随内容层清理策略保留（默认 90 天，Telegram 本身只允许编辑 48 小时内的消息）
+- **`/@用户名` 封禁**只能封「联系过 Bot 且留下用户名」的用户（Bot 无法凭空解析用户名）
 
-## Roadmap
+## 🗺️ Roadmap
 
 - [ ] Web 管理面板（数据已落库，加一层 HTTP + 登录即可）
 - [ ] CAS 查询失败缓存与频控
 - [ ] 媒体替换的编辑同步
 - [ ] 关键词命中时的访客侧提示文案可配置
 
-## 致谢
+## 🙏 致谢
 
 设计参考了 [LloydAsp/nfd](https://github.com/LloydAsp/nfd)、[ziixiix/tg-two-way-bot](https://github.com/ziixiix/tg-two-way-bot) 与 [mango0114/rose-panel-bot](https://github.com/mango0114/rose-panel-bot)，各取所长，为 VPS 场景重新实现。
 
-## License
+## 📄 License
 
 MIT，详见 [LICENSE](./LICENSE)。
