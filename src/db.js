@@ -120,29 +120,41 @@ const findUserByUsername = (name) =>
   db.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?) ORDER BY last_seen DESC')
     .get(String(name).replace(/^@/, ''));
 
-/* ---------------- 屏蔽词（内存缓存，写库时刷新） ---------------- */
+/* ---------------- 屏蔽词（内存缓存，写库时刷新；含去混淆归一化） ---------------- */
 
 let wordsCache = null;
 
+/**
+ * 去混淆归一化：
+ *  - NFKC 把全角「ＵＳＤＴ」、上标、兼容字符折成普通形态
+ *  - 剔除零宽字符（U+200B~200D、U+2060、U+FEFF）等常见隐形插入
+ */
+function normalizeText(s) {
+  return String(s ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '');
+}
+
 function ensureWords() {
   if (!wordsCache) wordsCache = new Set(
-    db.prepare('SELECT word FROM blockwords').all().map((r) => r.word.toLowerCase())
+    db.prepare('SELECT word FROM blockwords').all().map((r) => normalizeText(r.word))
   );
 }
 
-/** 在文本里找命中的屏蔽词，返回该词或 null */
+/** 在文本里找命中的屏蔽词（两侧都先做去混淆），返回该词或 null */
 function matchBlockword(text) {
   if (!text) return null;
   ensureWords();
-  const lower = String(text).toLowerCase();
+  const normalized = normalizeText(text);
   for (const w of wordsCache) {
-    if (lower.includes(w)) return w;
+    if (normalized.includes(w)) return w;
   }
   return null;
 }
 
 const addWord = (w) => {
-  w = String(w || '').trim().toLowerCase();
+  w = normalizeText(w).trim();
   if (!w) return false;
   ensureWords();
   if (wordsCache.has(w)) return false;
@@ -151,7 +163,7 @@ const addWord = (w) => {
   return true;
 };
 const delWord = (w) => {
-  w = String(w || '').trim().toLowerCase();
+  w = normalizeText(w).trim();
   if (!w) return false;
   ensureWords();
   if (!wordsCache.has(w)) return false;

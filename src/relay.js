@@ -72,7 +72,7 @@ async function casCheck(userId) {
   }
 }
 
-/** 验证通过后，把暂存的消息按原顺序补发给站长 */
+/** 验证通过后，把暂存的消息按原顺序补发给站长（补发同样过屏蔽词检查） */
 async function flushPending(api, userId) {
   const queue = pending.get(userId) || [];
   pending.delete(userId);
@@ -85,7 +85,7 @@ async function flushPending(api, userId) {
   }
 }
 
-/** 把一条访客消息转发给站长（含名片、落库） */
+/** 把一条访客消息转发给站长（含名片、屏蔽词检查、落库）；被拦截返回 false */
 async function relayMessage(api, msg, profileChanged) {
   const from = msg.from;
   const user = store.getUser(from.id);
@@ -100,6 +100,15 @@ async function relayMessage(api, msg, profileChanged) {
     await api.sendMessage(config.ADMIN_ID, card.text, card.options);
   }
 
+  // 屏蔽词检查放在转发前的唯一入口（正常消息与验证后补发的暂存消息都走这里）
+  if (store.filterOn()) {
+    const hit = store.matchBlockword(msg.text || msg.caption || '');
+    if (hit) {
+      await handleBlockHit(api, user, hit);
+      return false;
+    }
+  }
+
   const sent = await api.copyMessage(config.ADMIN_ID, msg.chat.id, msg.message_id);
   const c = contentOf(msg);
   store.logMessage({
@@ -111,6 +120,7 @@ async function relayMessage(api, msg, profileChanged) {
     userMsgId: msg.message_id,
     adminMsgId: sent.message_id,
   });
+  return true;
 }
 
 /** 命中屏蔽词：拦截 + 通知站长 + 触发自动封禁判定 */
@@ -168,7 +178,7 @@ async function handleUserMessage(ctx) {
     }
   }
 
-  // 未验证：暂存 + 出验证题
+  // 未验证：暂存 + 出验证题（补发时统一走 relayMessage 的屏蔽词检查，不提前落库避免重复计数）
   if (!user.verified) {
     const queue = pending.get(from.id) || [];
     if (queue.length === 0) {
@@ -178,29 +188,29 @@ async function handleUserMessage(ctx) {
     }
     if (queue.length < PENDING_LIMIT) queue.push(msg);
     pending.set(from.id, queue);
-    const c = contentOf(msg);
-    store.logMessage({ userId: from.id, direction: 'in', type: c.type, text: c.text, mediaId: c.mediaId });
     return;
-  }
-
-  // 屏蔽词过滤
-  if (store.filterOn()) {
-    const hit = store.matchBlockword(msg.text || msg.caption || '');
-    if (hit) {
-      await handleBlockHit(ctx.api, user, hit);
-      return;
-    }
   }
 
   await relayMessage(ctx.api, msg, changed);
 }
 
-/** 访客编辑了已转发的消息 → 同步修改站长侧副本 */
+/** 访客编辑了已转发的消息 → 同步修改站长侧副本；编辑后内容命中屏蔽词则拦截并计入自动封禁 */
 async function handleUserEdit(ctx) {
   const em = ctx.msg;
   if (!em || em.text?.startsWith('/')) return;
   const row = store.findByUserMsgId(em.message_id);
   if (!row || row.direction !== 'in') return;
+
+  // 防编辑偷改：先发正常话过验证/过审，再编辑成广告词是常见绕过手法
+  if (store.filterOn()) {
+    const hit = store.matchBlockword(em.text || em.caption || '');
+    if (hit) {
+      const user = store.getUser(row.user_id);
+      if (user && !user.banned) await handleBlockHit(ctx.api, user, hit);
+      return; // 不同步这次编辑
+    }
+  }
+
   try {
     if (em.text != null) {
       await ctx.api.editMessageText(config.ADMIN_ID, row.admin_msg_id, em.text);
