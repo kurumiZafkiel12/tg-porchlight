@@ -370,7 +370,7 @@ async function setupCommandMenus(api) {
         { command: 'start', description: '开始使用' },
         { command: 'help', description: '使用说明' },
       ],
-      { scope: { type: 'bot_command_scope_all_private_chats' } }
+      { scope: { type: 'all_private_chats' } }
     );
     await api.setMyCommands(
       [
@@ -380,7 +380,7 @@ async function setupCommandMenus(api) {
         { command: 'words', description: '屏蔽词列表' },
         { command: 'autoban', description: '自动封禁设置' },
       ],
-      { scope: { type: 'bot_command_scope_chat', chat_id: config.ADMIN_ID } }
+      { scope: { type: 'chat', chat_id: config.ADMIN_ID } }
     );
   } catch (e) {
     console.error('[菜单注册失败]', e.message);
