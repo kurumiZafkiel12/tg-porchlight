@@ -256,17 +256,20 @@ async function sendBans(ctx) {
 function buildWordsText() {
   const words = store.listWords();
   if (words.length === 0) {
-    return '🗒️ <b>屏蔽词</b>\n\n还没有屏蔽词。点下面「➕ 添加屏蔽词」，或用 /addword 命令。\n命中屏蔽词的消息会被拦截，N 分钟内命中 M 次可自动封禁。';
+    return '🗒️ <b>屏蔽词</b>\n\n还没有屏蔽词。点「➕ 添加屏蔽词」自己加，或点「📥 补全预设词」灌入内置的 TG 常见广告词表（币圈/博彩/刷单/引流/色情/英文等 80+ 词，每个词可单独点删）。\n命中屏蔽词的消息会被拦截，N 分钟内命中 M 次可自动封禁。';
   }
   const shown = words.slice(0, 30);
   const more = words.length > 30 ? `\n…（仅显示前 30 个，共 ${words.length} 个）` : '';
-  return `<b>🗒️ 屏蔽词（${words.length}）</b>\n\n${escapeHtml(shown.join('、'))}${more}\n\n点击词条按钮即可删除。`;
+  return `<b>🗒️ 屏蔽词（${words.length}）</b>\n\n${escapeHtml(shown.join('、'))}${more}\n\n点击词条按钮即可删除；「📥 补全预设词」可恢复缺失的内置词。`;
 }
 
 function wordsKb() {
   const words = store.listWords().slice(0, 30);
   const rows = chunk(words.map((w, i) => [{ text: `❌ ${w}`, callback_data: `bw:del:${i}` }]), 3);
-  rows.push([{ text: '➕ 添加屏蔽词', callback_data: 'bw:addmode' }]);
+  rows.push([
+    { text: '➕ 添加屏蔽词', callback_data: 'bw:addmode' },
+    { text: '📥 补全预设词', callback_data: 'bw:seed' },
+  ]);
   rows.push(footerKb('bw:refresh'));
   return { inline_keyboard: rows };
 }
@@ -432,6 +435,13 @@ async function handlePanelCallback(ctx) {
         await startInputMode(ctx, 'bw_add',
           '➕ 请直接发送要添加的屏蔽词，可一次多个（空格分隔）。\n发送后自动退出；点 [取消] 或发 /cancel 也可退出。');
         break;
+
+      case 'bw:seed': {
+        const added = store.seedDefaultWords(true);
+        await ack(added > 0 ? `📥 已补全 ${added} 个内置预设词` : '预设词已齐全，没有需要补的');
+        await safeEdit(ctx, buildWordsText(), wordsKb());
+        break;
+      }
 
       case 'set:show':
       case 'set:refresh':

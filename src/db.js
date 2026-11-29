@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { config } = require('./config');
+const { DEFAULT_BLOCKWORDS } = require('./default-words');
 
 fs.mkdirSync(path.dirname(config.DB_PATH), { recursive: true });
 
@@ -248,6 +249,37 @@ function cleanup() {
   db.prepare('DELETE FROM hits WHERE created_at < ?').run(Date.now() - 7 * 86_400_000);
 }
 
+/* ---------------- 内置预设屏蔽词 ---------------- */
+
+/**
+ * 首次启动预置一套适用于 TG 的常见广告屏蔽词（见 src/default-words.js）。
+ *  - 仅在词表为空且从未播种过时执行（settings.words_seeded 标记）；管理员
+ *    已有自己的词表时只打标记，不灌词
+ *  - 管理员删掉的词不会被再次塞回来；要恢复用 🗒️ 面板的「补全预设词」
+ *    按钮（force=true），或环境变量 DEFAULT_WORDS=false 整体关闭预置
+ */
+function seedDefaultWords(force = false) {
+  const wordCount = () => db.prepare('SELECT COUNT(*) AS c FROM blockwords').get().c;
+  if (!force) {
+    if (!config.DEFAULT_WORDS) return 0;
+    if (getSetting('words_seeded', '0') === '1') return 0;
+    if (wordCount() > 0) {
+      // 已有自己的词表：只标记已初始化，不灌入
+      setSetting('words_seeded', '1');
+      return 0;
+    }
+  }
+  const before = wordCount();
+  const ins = db.prepare('INSERT OR IGNORE INTO blockwords (word) VALUES (?)');
+  db.transaction((words) => { for (const w of words) ins.run(normalizeText(w)); })(DEFAULT_BLOCKWORDS);
+  const added = wordCount() - before;
+  setSetting('words_seeded', '1');
+  wordsCache = null; // 刷新内存缓存
+  return added;
+}
+
+seedDefaultWords(); // 启动即执行一次
+
 function close() {
   db.close();
 }
@@ -257,7 +289,7 @@ module.exports = {
   upsertUser, getUser, setVerified, setAnnounced, setCasChecked, markCasNotice,
   addStrike, banUser, unbanUser, isBanned, listBanned, findUserByUsername,
   // 屏蔽词
-  matchBlockword, addWord, delWord, listWords, countWords,
+  matchBlockword, addWord, delWord, listWords, countWords, seedDefaultWords,
   // 设置
   filterOn, autobanOn, autobanWindowMin, autobanMax, getSetting, setSetting,
   // 命中
