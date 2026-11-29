@@ -127,11 +127,14 @@ const msgActionKb = (user, banned = !!user.banned) => ({
 });
 
 async function handleMsgActionCallback(ctx) {
-  if (!isAdmin(ctx)) return;
+  const ack = (t) => ctx.answerCallbackQuery(t ? { text: t } : undefined).catch(() => {});
+  if (!isAdmin(ctx)) {
+    await ack('仅站长可操作'); // 必须应答，否则客户端会等超时并露出原始 callback_data
+    return;
+  }
   const parts = ctx.callbackQuery.data.split(':'); // bm:ask | bm:yes:<id> | bm:no:<id> | bm:unban:<id>
   const msgId = ctx.callbackQuery.message?.message_id;
   const row = msgId && store.findByAdminMsgId(msgId);
-  const ack = (t) => ctx.answerCallbackQuery(t ? { text: t } : undefined).catch(() => {});
 
   if (!row || row.direction !== 'in') {
     await ack('找不到对应的访客消息（记录可能已过期）');
@@ -183,7 +186,7 @@ async function handleMsgActionCallback(ctx) {
       await ack('✅ 已解封，消息恢复转发');
     }
   } catch (e) {
-    console.error('[bm] 消息按钮处理失败:', e.message);
+    console.error(`[bm] 消息按钮 ${ctx.callbackQuery.data} 处理失败:`, e.message);
     await ack('操作失败，请重试');
   }
 }
@@ -404,9 +407,12 @@ function clearInputMode(ctx) {
 /* ---------------- 内联回调路由 ---------------- */
 
 async function handlePanelCallback(ctx) {
-  if (!isAdmin(ctx)) return;
-  const data = ctx.callbackQuery.data;
   const ack = (t) => ctx.answerCallbackQuery(t ? { text: t } : undefined).catch(() => {});
+  if (!isAdmin(ctx)) {
+    await ack('仅站长可操作'); // 必须应答，否则客户端会等超时并露出原始 callback_data
+    return;
+  }
+  const data = ctx.callbackQuery.data;
 
   try {
     switch (data) {
@@ -529,7 +535,7 @@ async function handlePanelCallback(ctx) {
         await ack();
     }
   } catch (e) {
-    console.error('[panel] 回调处理失败:', e.message);
+    console.error(`[panel] 回调 ${data} 处理失败:`, e.message);
     await ack('操作失败，请重试');
   }
 }
