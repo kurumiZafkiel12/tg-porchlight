@@ -4,10 +4,9 @@
  * 存储层：SQLite（better-sqlite3）
  *
  * 两层设计：
- *  - 功能层（必存）：用户/封禁/屏蔽词/设置/命中记录 —— 重启不丢，任何模式都需要
+ *  - 功能层（必存）：用户/封禁/信任白名单/屏蔽词/设置/命中记录 —— 重启不丢
  *  - 内容层（可开关）：每条消息的方向/类型/文本/文件ID —— 供 /stats 统计、
- *    编辑同步的消息映射，以及未来的 Web 面板/搜索。受 MESSAGE_LOG 与
- *    RETENTION_DAYS 控制，超期自动清理。
+ *    回复路由、编辑同步与撤回同步。受 MESSAGE_LOG 与 RETENTION_DAYS 控制。
  */
 
 const fs = require('node:fs');
@@ -16,44 +15,49 @@ const Database = require('better-sqlite3');
 const { config } = require('./config');
 const { DEFAULT_BLOCKWORDS } = require('./default-words');
 
-fs.mkdirSync(path.dirname(config.DB_PATH), { recursive: true });
+if (config.DB_PATH !== ':memory:') {
+  fs.mkdirSync(path.dirname(config.DB_PATH), { recursive: true });
+}
 
 const db = new Database(config.DB_PATH);
 db.pragma('journal_mode = WAL');
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
-  id              INTEGER PRIMARY KEY,
-  username        TEXT    NOT NULL DEFAULT '',
-  first_name      TEXT    NOT NULL DEFAULT '',
-  verified        INTEGER NOT NULL DEFAULT 0,
-  verified_at     INTEGER,
-  banned          INTEGER NOT NULL DEFAULT 0,
-  ban_reason      TEXT    NOT NULL DEFAULT '',
-  banned_at       INTEGER,
-  strikes         INTEGER NOT NULL DEFAULT 0,
-  announced       INTEGER NOT NULL DEFAULT 0,  -- 是否已在管理端发过访客名片
-  cas_checked     INTEGER NOT NULL DEFAULT 0,  -- 是否查过 CAS 黑名单
-  cas_bad         INTEGER NOT NULL DEFAULT 0,  -- CAS 命中标记
-  first_seen      INTEGER NOT NULL,
-  last_seen       INTEGER NOT NULL,
-  last_cas_notice INTEGER NOT NULL DEFAULT 0   -- 上次给站长发 CAS 提醒的时间（限频）
+  id               INTEGER PRIMARY KEY,
+  username         TEXT    NOT NULL DEFAULT '',
+  first_name       TEXT    NOT NULL DEFAULT '',
+  verified         INTEGER NOT NULL DEFAULT 0,
+  verified_at      INTEGER,
+  trusted          INTEGER NOT NULL DEFAULT 0,
+  banned           INTEGER NOT NULL DEFAULT 0,
+  ban_reason       TEXT    NOT NULL DEFAULT '',
+  banned_at        INTEGER,
+  strikes          INTEGER NOT NULL DEFAULT 0,
+  announced        INTEGER NOT NULL DEFAULT 0,
+  cas_checked      INTEGER NOT NULL DEFAULT 0,
+  cas_bad          INTEGER NOT NULL DEFAULT 0,
+  first_seen       INTEGER NOT NULL,
+  last_seen        INTEGER NOT NULL,
+  last_cas_notice  INTEGER NOT NULL DEFAULT 0,
+  last_away_notice INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS messages (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id      INTEGER NOT NULL,
-  direction    TEXT    NOT NULL,              -- 'in' 访客→站长 / 'out' 站长→访客
+  direction    TEXT    NOT NULL,              -- 'in' 访客→站长 / 'out' 站长→访客 / 'card' 访客名片
   type         TEXT    NOT NULL,
   text         TEXT,                          -- MESSAGE_LOG=false 时为 NULL
   media_id     TEXT,                          -- 同上
-  user_msg_id  INTEGER,                       -- 访客侧消息 ID（编辑同步用）
-  admin_msg_id INTEGER,                       -- 管理端消息 ID（回复路由/编辑同步用）
+  user_msg_id  INTEGER,                       -- 访客侧消息 ID（编辑/撤回同步用）
+  admin_msg_id INTEGER,                       -- 管理端消息 ID（回复路由/编辑/撤回同步用）
   created_at   INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_messages_admin ON messages(admin_msg_id);
-CREATE INDEX IF NOT EXISTS idx_messages_user  ON messages(user_msg_id);
-CREATE INDEX IF NOT EXISTS idx_messages_time  ON messages(created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_admin    ON messages(admin_msg_id);
+CREATE INDEX IF NOT EXISTS idx_messages_user     ON messages(user_msg_id);
+CREATE INDEX IF NOT EXISTS idx_messages_user_msg ON messages(user_id, user_msg_id);
+CREATE INDEX IF NOT EXISTS idx_messages_time     ON messages(created_at);
 
 CREATE TABLE IF NOT EXISTS blockwords (
   id   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,6 +77,15 @@ CREATE TABLE IF NOT EXISTS hits (
 );
 CREATE INDEX IF NOT EXISTS idx_hits_user ON hits(user_id, created_at);
 `);
+
+// 平滑迁移旧版数据库（v1.3.x → v1.4.0）
+const userCols = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
+if (!userCols.has('trusted')) {
+  db.exec('ALTER TABLE users ADD COLUMN trusted INTEGER NOT NULL DEFAULT 0');
+}
+if (!userCols.has('last_away_notice')) {
+  db.exec('ALTER TABLE users ADD COLUMN last_away_notice INTEGER NOT NULL DEFAULT 0');
+}
 
 /* ---------------- 用户 ---------------- */
 
@@ -105,25 +118,37 @@ const setCasChecked = (id, bad) =>
   db.prepare('UPDATE users SET cas_checked = ?, cas_bad = ? WHERE id = ?').run(1, bad ? 1 : 0, id);
 const markCasNotice = (id) =>
   db.prepare('UPDATE users SET last_cas_notice = ? WHERE id = ?').run(Date.now(), id);
+const markAwayNotice = (id) =>
+  db.prepare('UPDATE users SET last_away_notice = ? WHERE id = ?').run(Date.now(), id);
+const setTrusted = (id, trusted) => {
+  if (trusted) {
+    db.prepare('UPDATE users SET trusted = 1, verified = 1, verified_at = COALESCE(verified_at, ?) WHERE id = ?')
+      .run(Date.now(), id);
+  } else {
+    db.prepare('UPDATE users SET trusted = 0 WHERE id = ?').run(id);
+  }
+};
 const addStrike = (id) => {
   db.prepare('UPDATE users SET strikes = strikes + 1 WHERE id = ?').run(id);
   return qUser.get(id).strikes;
 };
 const banUser = (id, reason) =>
-  db.prepare('UPDATE users SET banned = 1, ban_reason = ?, banned_at = ? WHERE id = ?')
+  db.prepare('UPDATE users SET banned = 1, trusted = 0, ban_reason = ?, banned_at = ? WHERE id = ?')
     .run(reason || '', Date.now(), id);
 const unbanUser = (id) =>
-  db.prepare("UPDATE users SET banned = 0, ban_reason = '' WHERE id = ?").run(id);
+  db.prepare("UPDATE users SET banned = 0, ban_reason = '', strikes = 0 WHERE id = ?").run(id);
 const isBanned = (id) => !!qUser.get(id)?.banned;
 const listBanned = () =>
-  db.prepare('SELECT * FROM users WHERE banned = 1 ORDER BY banned_at DESC LIMIT 100').all();
+  db.prepare('SELECT * FROM users WHERE banned = 1 ORDER BY banned_at DESC').all();
+const listTrusted = () =>
+  db.prepare('SELECT * FROM users WHERE trusted = 1 AND banned = 0 ORDER BY last_seen DESC').all();
 const findUserByUsername = (name) =>
   db.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?) ORDER BY last_seen DESC')
     .get(String(name).replace(/^@/, ''));
 
 /* ---------------- 屏蔽词（内存缓存，写库时刷新；含去混淆归一化） ---------------- */
 
-let wordsCache = null;
+let wordsCache = null; // Map<word, id>
 
 /**
  * 去混淆归一化：
@@ -138,9 +163,12 @@ function normalizeText(s) {
 }
 
 function ensureWords() {
-  if (!wordsCache) wordsCache = new Set(
-    db.prepare('SELECT word FROM blockwords').all().map((r) => normalizeText(r.word))
-  );
+  if (!wordsCache) {
+    wordsCache = new Map();
+    for (const r of db.prepare('SELECT id, word FROM blockwords ORDER BY id ASC').all()) {
+      wordsCache.set(normalizeText(r.word), r.id);
+    }
+  }
 }
 
 /** 在文本里找命中的屏蔽词（两侧都先做去混淆），返回该词或 null */
@@ -148,8 +176,8 @@ function matchBlockword(text) {
   if (!text) return null;
   ensureWords();
   const normalized = normalizeText(text);
-  for (const w of wordsCache) {
-    if (normalized.includes(w)) return w;
+  for (const w of wordsCache.keys()) {
+    if (w && normalized.includes(w)) return w;
   }
   return null;
 }
@@ -159,10 +187,12 @@ const addWord = (w) => {
   if (!w) return false;
   ensureWords();
   if (wordsCache.has(w)) return false;
-  db.prepare('INSERT OR IGNORE INTO blockwords (word) VALUES (?)').run(w);
-  wordsCache.add(w);
+  const info = db.prepare('INSERT OR IGNORE INTO blockwords (word) VALUES (?)').run(w);
+  if (info.changes === 0) return false;
+  wordsCache.set(w, Number(info.lastInsertRowid));
   return true;
 };
+
 const delWord = (w) => {
   w = normalizeText(w).trim();
   if (!w) return false;
@@ -172,16 +202,29 @@ const delWord = (w) => {
   wordsCache.delete(w);
   return true;
 };
+
+const delWordById = (id) => {
+  const row = db.prepare('SELECT id, word FROM blockwords WHERE id = ?').get(Number(id));
+  if (!row) return null;
+  db.prepare('DELETE FROM blockwords WHERE id = ?').run(row.id);
+  wordsCache = null;
+  return row.word;
+};
+
 const listWords = () => {
   ensureWords();
-  return [...wordsCache];
+  return [...wordsCache.keys()];
 };
+
+const listWordEntries = () =>
+  db.prepare('SELECT id, word FROM blockwords ORDER BY id ASC').all();
+
 const countWords = () => {
   ensureWords();
   return wordsCache.size;
 };
 
-/* ---------------- 设置（filter_on / autoban_* 等） ---------------- */
+/* ---------------- 设置（filter_on / autoban_* / rate_limit / away / welcome） ---------------- */
 
 const getSetting = (key, def) => db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value ?? def;
 const setSetting = (key, value) =>
@@ -192,6 +235,12 @@ const filterOn = () => getSetting('filter_on', '1') === '1';
 const autobanOn = () => getSetting('autoban_on', '1') === '1';
 const autobanWindowMin = () => Number(getSetting('autoban_window_min', '10'));
 const autobanMax = () => Number(getSetting('autoban_max', '3'));
+const rateLimitOn = () => getSetting('rate_limit_on', config.RATE_LIMIT_MAX > 0 ? '1' : '0') === '1';
+const awayOn = () => getSetting('away_on', '0') === '1';
+const awayMessage = () =>
+  getSetting('away_message', '🌙 站长当前暂时离线，你的留言已收到，上线后会第一时间回复。');
+const welcomeMessage = () =>
+  getSetting('welcome_message', '');
 
 /* ---------------- 命中记录（自动封禁依据） ---------------- */
 
@@ -207,20 +256,28 @@ function countHits(userId, windowMin) {
 
 const resetHits = (userId) => db.prepare('DELETE FROM hits WHERE user_id = ?').run(userId);
 
-/* ---------------- 消息（内容层 + 编辑同步映射） ---------------- */
+/* ---------------- 消息（内容层 + 编辑/撤回同步映射） ---------------- */
 
 function logMessage({ userId, direction, type, text, mediaId, userMsgId, adminMsgId }) {
   const keep = config.MESSAGE_LOG;
   db.prepare(`INSERT INTO messages (user_id, direction, type, text, media_id, user_msg_id, admin_msg_id, created_at)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(userId, direction, type, keep ? text : null, keep ? mediaId : null,
-         userMsgId ?? null, adminMsgId ?? null, Date.now());
+      userMsgId ?? null, adminMsgId ?? null, Date.now());
 }
 
 const findByAdminMsgId = (id) =>
   db.prepare('SELECT * FROM messages WHERE admin_msg_id = ? ORDER BY id DESC').get(id);
-const findByUserMsgId = (id) =>
-  db.prepare('SELECT * FROM messages WHERE user_msg_id = ? ORDER BY id DESC').get(id);
+
+/** 按 user_id + user_msg_id 精确定位（Telegram 的 message_id 仅在单聊内唯一） */
+const findByUserMsgId = (userId, userMsgId) => {
+  if (userMsgId === undefined) {
+    // 兼容旧单参调用
+    return db.prepare('SELECT * FROM messages WHERE user_msg_id = ? ORDER BY id DESC').get(userId);
+  }
+  return db.prepare('SELECT * FROM messages WHERE user_id = ? AND user_msg_id = ? ORDER BY id DESC')
+    .get(userId, userMsgId);
+};
 
 /* ---------------- 统计 ---------------- */
 
@@ -231,8 +288,9 @@ function stats(todayStart) {
     newToday: one('SELECT COUNT(*) AS c FROM users WHERE first_seen >= ?', todayStart).c,
     inToday: one("SELECT COUNT(*) AS c FROM messages WHERE direction = 'in' AND created_at >= ?", todayStart).c,
     outToday: one("SELECT COUNT(*) AS c FROM messages WHERE direction = 'out' AND created_at >= ?", todayStart).c,
-    activeToday: one('SELECT COUNT(DISTINCT user_id) AS c FROM messages WHERE created_at >= ?', todayStart).c,
+    activeToday: one("SELECT COUNT(DISTINCT user_id) AS c FROM messages WHERE direction IN ('in', 'out') AND created_at >= ?", todayStart).c,
     banned: one('SELECT COUNT(*) AS c FROM users WHERE banned = 1').c,
+    trusted: one('SELECT COUNT(*) AS c FROM users WHERE trusted = 1 AND banned = 0').c,
     strikes: one('SELECT COUNT(*) AS c FROM users WHERE strikes > 0 AND banned = 0').c,
   };
 }
@@ -251,20 +309,12 @@ function cleanup() {
 
 /* ---------------- 内置预设屏蔽词 ---------------- */
 
-/**
- * 首次启动预置一套适用于 TG 的常见广告屏蔽词（见 src/default-words.js）。
- *  - 仅在词表为空且从未播种过时执行（settings.words_seeded 标记）；管理员
- *    已有自己的词表时只打标记，不灌词
- *  - 管理员删掉的词不会被再次塞回来；要恢复用 🗒️ 面板的「补全预设词」
- *    按钮（force=true），或环境变量 DEFAULT_WORDS=false 整体关闭预置
- */
 function seedDefaultWords(force = false) {
   const wordCount = () => db.prepare('SELECT COUNT(*) AS c FROM blockwords').get().c;
   if (!force) {
     if (!config.DEFAULT_WORDS) return 0;
     if (getSetting('words_seeded', '0') === '1') return 0;
     if (wordCount() > 0) {
-      // 已有自己的词表：只标记已初始化，不灌入
       setSetting('words_seeded', '1');
       return 0;
     }
@@ -274,24 +324,27 @@ function seedDefaultWords(force = false) {
   db.transaction((words) => { for (const w of words) ins.run(normalizeText(w)); })(DEFAULT_BLOCKWORDS);
   const added = wordCount() - before;
   setSetting('words_seeded', '1');
-  wordsCache = null; // 刷新内存缓存
+  wordsCache = null;
   return added;
 }
 
-seedDefaultWords(); // 启动即执行一次
+seedDefaultWords();
 
 function close() {
   db.close();
 }
 
 module.exports = {
+  db,
+  normalizeText,
   // 用户
-  upsertUser, getUser, setVerified, setAnnounced, setCasChecked, markCasNotice,
-  addStrike, banUser, unbanUser, isBanned, listBanned, findUserByUsername,
+  upsertUser, getUser, setVerified, setAnnounced, setCasChecked, markCasNotice, markAwayNotice,
+  setTrusted, addStrike, banUser, unbanUser, isBanned, listBanned, listTrusted, findUserByUsername,
   // 屏蔽词
-  matchBlockword, addWord, delWord, listWords, countWords, seedDefaultWords,
+  matchBlockword, addWord, delWord, delWordById, listWords, listWordEntries, countWords, seedDefaultWords,
   // 设置
-  filterOn, autobanOn, autobanWindowMin, autobanMax, getSetting, setSetting,
+  filterOn, autobanOn, autobanWindowMin, autobanMax, rateLimitOn, awayOn, awayMessage, welcomeMessage,
+  getSetting, setSetting,
   // 命中
   addHit, countHits, resetHits,
   // 消息

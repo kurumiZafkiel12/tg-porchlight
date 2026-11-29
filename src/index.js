@@ -21,13 +21,19 @@ const bot = new Bot(config.BOT_TOKEN);
 
 /* ---------------- 回调查询（验证按钮 / 名片封禁按钮 / 管理面板） ---------------- */
 
-bot.callbackQuery(/^vf:/, (ctx) => verify.handleVerifyCallback(ctx, { flushPending: relay.flushPending }));
-panel.register(bot);                       // 管理面板回调（menu/stats/bans/bw/set/cancel）
-registerCommands(bot);                     // 含 ban: 回调注册
+bot.callbackQuery(/^vf:/, (ctx) =>
+  verify.handleVerifyCallback(ctx, {
+    flushPending: relay.flushPending,
+    clearPending: relay.clearPending,
+  })
+);
+panel.register(bot);
+registerCommands(bot);
 
-/* ---------------- 编辑消息（编辑同步） ---------------- */
+/* ---------------- 编辑消息（仅处理私聊） ---------------- */
 
 bot.on('edited_message', (ctx) => {
+  if (ctx.chat?.type !== 'private') return;
   if (ctx.chat.id === config.ADMIN_ID) {
     if (isAdmin(ctx)) relay.handleAdminEdit(ctx);
   } else {
@@ -35,10 +41,10 @@ bot.on('edited_message', (ctx) => {
   }
 });
 
-/* ---------------- 普通消息（命令已在上面被 command 层拦截） ---------------- */
+/* ---------------- 普通消息（仅处理私聊） ---------------- */
 
 bot.on('message', (ctx) => {
-  // 调试日志：只记 ID 元数据，不记消息内容
+  if (ctx.chat?.type !== 'private') return;
   console.log(`[msg] chat=${ctx.chat.id} from=${ctx.from?.id ?? '?'} ${ctx.chat.id === config.ADMIN_ID ? '[站长]' : '[访客]'}`);
   if (ctx.chat.id === config.ADMIN_ID) {
     if (isAdmin(ctx)) relay.handleAdminMessage(ctx);
@@ -55,18 +61,23 @@ bot.catch((err) => {
 
 /* ---------------- 启动 ---------------- */
 
-// 内容自动清理：启动时 + 每 6 小时一次
-store.cleanup();
-setInterval(() => {
+// 定时清理：过期聊天内容、命中记录、内存暂存队列与过期验证态
+function runMaintenance() {
   try { store.cleanup(); } catch (e) { console.error('[cleanup]', e.message); }
-}, 6 * 3600_000);
+  try { relay.prunePending(); } catch (e) { console.error('[prunePending]', e.message); }
+  try { verify.pruneStates(); } catch (e) { console.error('[pruneStates]', e.message); }
+}
+
+runMaintenance();
+const cleanupTimer = setInterval(runMaintenance, 6 * 3600_000);
+cleanupTimer.unref();
 
 bot.init()
   .then(() => setupCommandMenus(bot.api))
   .then(() => bot.start({
     onStart: (me) => {
       console.log(`✅ porchlight 已点亮：@${me.username}`);
-      console.log(`   管理端：私聊 Bot（ADMIN_ID=${config.ADMIN_ID}），回复用户消息即可回信`);
+      console.log(`   管理端：私聊 Bot（ADMIN_ID=${config.ADMIN_ID}），回复用户消息或访客名片即可回信`);
       console.log(`   存储：${config.DB_PATH}（内容留存 ${config.MESSAGE_LOG ? (config.RETENTION_DAYS > 0 ? config.RETENTION_DAYS + ' 天' : '永久') : '仅元数据'}）`);
     },
   }))
@@ -81,6 +92,7 @@ let stopping = false;
 async function shutdown(signal) {
   if (stopping) return;
   stopping = true;
+  clearInterval(cleanupTimer);
   console.log(`\n收到 ${signal}，正在熄灯……`);
   try { await bot.stop(); } catch { /* 忽略 */ }
   try { store.close(); } catch { /* 忽略 */ }

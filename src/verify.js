@@ -100,7 +100,12 @@ function buildChallenge() {
   const kinds = ['buttons', 'math', 'emoji'];
   const kind = mode === 'mix' ? kinds[ri(kinds.length)] : (kinds.includes(mode) ? mode : 'buttons');
   const c = kind === 'math' ? mathChallenge() : kind === 'emoji' ? emojiChallenge() : buttonsChallenge();
-  c.kb.push([{ text: '🔄 换一题', callback_data: 'vf:skip' }, trapButton()]);
+  // buttons 题型第一行已含陷阱按钮，底部只放换题按钮避免出现两个陷阱按钮
+  if (kind === 'buttons') {
+    c.kb.push([{ text: '🔄 换一题', callback_data: 'vf:skip' }]);
+  } else {
+    c.kb.push([{ text: '🔄 换一题', callback_data: 'vf:skip' }, trapButton()]);
+  }
   return {
     text: c.text,
     reply_markup: { inline_keyboard: c.kb },
@@ -116,6 +121,14 @@ function getPending(userId) {
     return null;
   }
   return st;
+}
+
+/** 定期清理过期的验证状态，防止内存累积 */
+function pruneStates() {
+  const now = Date.now();
+  for (const [uid, st] of states.entries()) {
+    if (now > st.expiresAt) states.delete(uid);
+  }
 }
 
 /** 给未验证的访客出一道新题 */
@@ -139,9 +152,13 @@ async function rechallenge(ctx, userId) {
 async function doPass(ctx, deps, userId) {
   store.setVerified(userId);
   states.delete(userId);
-  try { await ctx.editMessageText('✅ 验证通过，现在可以直接发消息了。'); } catch { /* 忽略 */ }
+  const customWelcome = store.welcomeMessage().trim();
+  const passText = customWelcome
+    ? `✅ 验证通过！\n\n${customWelcome}`
+    : '✅ 验证通过，现在可以直接发消息了。';
+  try { await ctx.editMessageText(passText); } catch { /* 忽略 */ }
   await ctx.answerCallbackQuery({ text: '验证通过' }).catch(() => {});
-  await deps.flushPending(ctx.api, userId);
+  if (deps?.flushPending) await deps.flushPending(ctx.api, userId);
 }
 
 async function handleVerifyCallback(ctx, deps) {
@@ -156,6 +173,11 @@ async function handleVerifyCallback(ctx, deps) {
     return;
   }
 
+  if (user.verified) {
+    await answer('你已通过验证');
+    return;
+  }
+
   const data = ctx.callbackQuery.data;
 
   // 蜜罐陷阱：所有题型通用
@@ -163,26 +185,18 @@ async function handleVerifyCallback(ctx, deps) {
     const strikes = store.addStrike(from.id);
     if (strikes >= 2) {
       store.banUser(from.id, '验证蜜罐陷阱');
+      states.delete(from.id);
+      if (deps?.clearPending) deps.clearPending(from.id);
       try { await ctx.editMessageText('⛔ 验证失败：你被判定为机器人，已拉黑。'); } catch { /* 忽略 */ }
       await answer('已拉黑');
       await ctx.api.sendMessage(
         config.ADMIN_ID,
         `🚫 ${userLabelHtml(user)} 触发蜜罐陷阱 ${strikes} 次，已自动拉黑。\n解封：/unban <code>${from.id}</code>`,
         { parse_mode: 'HTML' }
-      );
+      ).catch(() => {});
     } else {
       await answer('⚠️ 这是陷阱按钮！再点一次就会被拉黑');
     }
-    return;
-  }
-
-  if (user.verified) {
-    await answer('你已通过验证');
-    return;
-  }
-
-  if (data === 'vf:ok') {
-    await doPass(ctx, deps, from.id);
     return;
   }
 
@@ -199,20 +213,50 @@ async function handleVerifyCallback(ctx, deps) {
     return;
   }
 
-  const input = data.slice(5); // vf:m:12 → '12'；vf:e:3 → '3'
-  const ok = st.kind === 'math' ? input === st.answer : Number(input) === st.answer;
-  if (ok) {
-    await doPass(ctx, deps, from.id);
-  } else {
-    await answer('❌ 答错了，自动换一题');
-    await rechallenge(ctx, from.id);
+  // 严格校验当前题型，防止脚本伪造 vf:ok 绕过 math / emoji 验证
+  if (data === 'vf:ok') {
+    if (st.kind === 'buttons') {
+      await doPass(ctx, deps, from.id);
+    } else {
+      await answer('❌ 验证方式不匹配，已换新题');
+      await rechallenge(ctx, from.id);
+    }
+    return;
   }
+
+  if (data.startsWith('vf:m:') && st.kind === 'math') {
+    const input = data.slice(5);
+    if (input === st.answer) {
+      await doPass(ctx, deps, from.id);
+    } else {
+      await answer('❌ 答错了，自动换一题');
+      await rechallenge(ctx, from.id);
+    }
+    return;
+  }
+
+  if (data.startsWith('vf:e:') && st.kind === 'emoji') {
+    const input = data.slice(5);
+    if (Number(input) === st.answer) {
+      await doPass(ctx, deps, from.id);
+    } else {
+      await answer('❌ 答错了，自动换一题');
+      await rechallenge(ctx, from.id);
+    }
+    return;
+  }
+
+  await answer('题目已更新，请重新作答');
+  await rechallenge(ctx, from.id);
 }
 
 module.exports = {
+  states,
+  buildChallenge,
   sendChallenge,
   handleVerifyCallback,
   getPending,
+  pruneStates,
   getVerifyMode,
   VERIFY_MODE_LABELS,
 };

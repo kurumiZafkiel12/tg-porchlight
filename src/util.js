@@ -28,7 +28,15 @@ function userLabelHtml(u) {
 
 /** 管理端判定：消息来自站长本人与 Bot 的私聊（供各模块共用） */
 function isAdmin(ctx) {
-  return ctx.chat?.id === config.ADMIN_ID && ctx.from?.id === config.ADMIN_ID;
+  return ctx.chat?.type === 'private' && ctx.chat?.id === config.ADMIN_ID && ctx.from?.id === config.ADMIN_ID;
 }
 
-module.exports = { escapeHtml, fmtTs, displayName, userLabelHtml, isAdmin };
+/** 截断媒体说明文字到 Telegram 1024 字符上限，避免 MEDIA_CAPTION_TOO_LONG */
+function formatPrefixedCaption(tag, caption, maxLen = 1024) {
+  const prefix = `👤 ${tag}：`;
+  const full = `${prefix}${caption}`;
+  if (full.length <= maxLen) return full;
+  return `${full.slice(0, maxLen - 1)}…`;
+}
+
+module.exports = { escapeHtml, fmtTs, displayName, userLabelHtml, isAdmin, formatPrefixedCaption };
