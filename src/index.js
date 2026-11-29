@@ -36,6 +36,8 @@ bot.on('edited_message', (ctx) => {
 /* ---------------- 普通消息（命令已在上面被 command 层拦截） ---------------- */
 
 bot.on('message', (ctx) => {
+  // 调试日志：只记 ID 元数据，不记消息内容
+  console.log(`[msg] chat=${ctx.chat.id} from=${ctx.from?.id ?? '?'} ${ctx.chat.id === config.ADMIN_ID ? '[站长]' : '[访客]'}`);
   if (ctx.chat.id === config.ADMIN_ID) {
     if (isAdmin(ctx)) relay.handleAdminMessage(ctx);
   } else {
