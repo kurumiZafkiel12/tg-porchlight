@@ -86,18 +86,28 @@
 
 ### 第 3 步 · VPS 上安装 Node.js（2 分钟）
 
-SSH 登录你的 VPS 后执行。**Node 必须 ≥ 18**，Ubuntu/Debian 推荐用 NodeSource 装 22.x：
+SSH 登录你的 VPS 后执行。**Node 必须 ≥ 18**（v20 也满足）。
+
+> ⚠️ **下面两个代码块按系统二选一，只跑你自己系统的那块！** Ubuntu/Debian 用户跑了 CentOS 块会报 `intended for RPM-based systems` 错误（无害但吓人）；反之亦然。不确定自己是什么系统：`cat /etc/os-release`。
+
+**Ubuntu / Debian**（绝大多数 VPS 是这个）：
 
 ```bash
-# Ubuntu / Debian
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt-get install -y nodejs
+```
 
-# CentOS / Alma / Rocky
+**CentOS / Alma / Rocky**（仅 RPM 系）：
+
+```bash
 curl -fsSL https://rpm.nodesource.com/setup_22.x | sudo bash -
 sudo yum install -y nodejs
+```
 
-node -v   # 应显示 v22.x
+验证（重开一个终端或先执行 `hash -r`）：
+
+```bash
+node -v   # v20.x 或 v22.x 都可以，满足 ≥18 即可
 ```
 
 ### 第 4 步 · 下载项目 + 安装依赖（2 分钟）
